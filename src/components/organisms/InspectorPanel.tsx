@@ -1,9 +1,11 @@
 import React from "react";
 import {
   CheckCircle2,
+  ClipboardList,
   ExternalLink,
   FolderSearch,
   Play,
+  RefreshCw,
   RotateCcw,
   Upload,
 } from "lucide-react";
@@ -21,18 +23,23 @@ import type {
   BedType,
   ConversionOptions,
   DesignerOverrides,
+  DetectedSlicersInfo,
   FilamentBrand,
   FilamentOverride,
   PlateInfo,
   PrinterProfileInfo,
   QueueItem,
+  SpeedMode,
 } from "../../types/converter";
 
 interface InspectorPanelProps {
   item: QueueItem;
   activePlate: PlateInfo | undefined;
   catalog: PrinterProfileInfo | null;
+  slicerInfo: DetectedSlicersInfo | null;
+  refreshingSlicers: boolean;
   options: ConversionOptions;
+  onRefreshSlicerPresets: () => void;
   onChangeOptions: (patch: Partial<ConversionOptions>) => void;
   onChangeItemOverrides: (patch: Partial<DesignerOverrides>) => void;
   onResetItemOverrides: () => void;
@@ -41,6 +48,9 @@ interface InspectorPanelProps {
     patch: Partial<FilamentOverride>
   ) => void;
   onResetFilamentOverrides: () => void;
+  onToggleFitToFourColors: (enabled: boolean) => void;
+  onChangeColorReductionTarget: (origSlot: number, targetHead: number) => void;
+  onOpenReport: () => void;
   onConvertCurrent: () => void;
   onPickAnotherFile: () => void;
   onRevealInFileManager: (path: string) => void;
@@ -51,12 +61,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   item,
   activePlate,
   catalog,
+  slicerInfo,
+  refreshingSlicers,
   options,
+  onRefreshSlicerPresets,
   onChangeOptions,
   onChangeItemOverrides,
   onResetItemOverrides,
   onChangeFilamentOverride,
   onResetFilamentOverrides,
+  onToggleFitToFourColors,
+  onChangeColorReductionTarget,
+  onOpenReport,
   onConvertCurrent,
   onPickAnotherFile,
   onRevealInFileManager,
@@ -121,6 +137,91 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const isConverting = status === "converting";
   const supportsMultiColor = printerSpec?.supportsMultiColorHardware ?? true;
+
+  const speedOptions = [
+    { value: "designer", label: t("inspector.speedModeDesigner") },
+    { value: "printer_profile", label: t("inspector.speedModePrinter") },
+  ];
+
+  const activeSpeedMode: SpeedMode = options.speedMode ?? "designer";
+
+  const slicerPresetOptions = (() => {
+    const out: Array<{ value: string; label: string }> = [
+      { value: "", label: t("inspector.slicerPresetDefault") },
+    ];
+    if (!slicerInfo || slicerInfo.presets.length === 0) return out;
+
+    const matching: typeof slicerInfo.presets = [];
+    const others: typeof slicerInfo.presets = [];
+    for (const p of slicerInfo.presets) {
+      const printerMatches =
+        !p.matchedPrinterId || p.matchedPrinterId === options.targetPrinterId;
+      const nozzleMatches =
+        !p.matchedNozzle || p.matchedNozzle === options.nozzleDiameter;
+      if (printerMatches && nozzleMatches) {
+        matching.push(p);
+      } else {
+        others.push(p);
+      }
+    }
+    for (const p of matching) {
+      out.push({
+        value: `${p.slicer}::${p.name}`,
+        label: `${p.name} (${p.slicer})`,
+      });
+    }
+    for (const p of others) {
+      out.push({
+        value: `${p.slicer}::${p.name}`,
+        label: `${p.name} (${p.slicer}) ${t("inspector.slicerPresetOtherSuffix")}`,
+      });
+    }
+    return out;
+  })();
+
+  const selectedSlicerPresetValue = options.customPrinterPresetName
+    ? `${options.customPrinterPresetSlicer ?? ""}::${options.customPrinterPresetName}`
+    : "";
+  const resolvedSelectedPresetValue = slicerPresetOptions.some(
+    (o) => o.value === selectedSlicerPresetValue
+  )
+    ? selectedSlicerPresetValue
+    : slicerPresetOptions.find((o) =>
+        options.customPrinterPresetName
+          ? o.value.endsWith(`::${options.customPrinterPresetName}`)
+          : false
+      )?.value ?? "";
+  const selectedSlicerPresetLabel = slicerPresetOptions.find(
+    (o) => o.value === resolvedSelectedPresetValue
+  )?.label;
+  const suggestedMap = inspect.suggestedFourColorMap ?? {};
+  const hasSuggestedReduction =
+    inspect.filaments.length > 4 && Object.keys(suggestedMap).length > 0;
+
+  const reductionRepsByHead = new Map<number, number>();
+  const reductionHeadLabels: Array<{ headIndex: number; label: string }> = [];
+  if (item.fitToFourColors && hasSuggestedReduction) {
+    for (let h = 1; h <= 4; h++) {
+      let bestSlot: number | null = null;
+      let bestWeight = -1;
+      for (const f of inspect.filaments) {
+        if (suggestedMap[f.index] === h && f.usageWeight > bestWeight) {
+          bestWeight = f.usageWeight;
+          bestSlot = f.index;
+        }
+      }
+      if (bestSlot !== null) {
+        reductionRepsByHead.set(h, bestSlot);
+        const fInfo = inspect.filaments.find((f) => f.index === bestSlot);
+        const hex =
+          item.filamentOverrides[bestSlot]?.color ?? fInfo?.color ?? "#FFFFFF";
+        reductionHeadLabels.push({
+          headIndex: h,
+          label: `T${h - 1} (${hex.slice(0, 7)})`,
+        });
+      }
+    }
+  }
 
   return (
     <aside className="flex h-full w-full flex-col gap-4 overflow-y-auto border-r border-[#252a36] bg-[#0e1015] p-5 lg:w-[370px] lg:shrink-0">
@@ -245,6 +346,15 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               {t("inspector.openInSlicer")}
             </Button>
           </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-1.5 w-full justify-center text-[#a7f3d0] hover:bg-[#34d399]/15"
+            onClick={onOpenReport}
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            {t("inspector.viewReportButton")}
+          </Button>
         </div>
       )}
 
@@ -258,7 +368,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         />
       )}
 
-      <div className="rounded-xl border border-[#252a36] bg-[#111319] px-3.5 py-1">
+      <div className="shrink-0 overflow-x-hidden rounded-xl border border-[#252a36] bg-[#111319] px-3.5 py-1">
         <SettingRow
           label={t("inspector.printerLabel")}
           control={
@@ -281,6 +391,56 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             />
           }
         />
+        {slicerInfo && slicerInfo.presets.length > 0 && (
+          <SettingRow
+            stacked
+            label={t("inspector.slicerPresetLabel")}
+            headerAction={
+              <button
+                type="button"
+                onClick={onRefreshSlicerPresets}
+                disabled={refreshingSlicers}
+                title={t("inspector.slicerPresetRefreshTooltip")}
+                aria-label={t("inspector.slicerPresetRefreshTooltip")}
+                className="cursor-pointer rounded-md border border-[#252a36] bg-[#0e1015] p-1 text-[#94a3b8] transition-colors hover:border-[#38bdf8]/50 hover:text-[#f1f5f9] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshingSlicers ? "animate-spin text-[#38bdf8]" : ""}`}
+                />
+              </button>
+            }
+            hint={
+              options.customPrinterPresetName
+                ? t("inspector.slicerPresetHint")
+                : undefined
+            }
+            control={
+              <SelectControl
+                className="w-full"
+                ariaLabel={t("inspector.slicerPresetLabel")}
+                title={selectedSlicerPresetLabel}
+                value={resolvedSelectedPresetValue}
+                options={slicerPresetOptions}
+                onChange={(val) => {
+                  if (!val) {
+                    onChangeOptions({
+                      customPrinterPresetName: undefined,
+                      customPrinterPresetSlicer: undefined,
+                    });
+                    return;
+                  }
+                  const sep = val.indexOf("::");
+                  const slicer = sep >= 0 ? val.slice(0, sep) : undefined;
+                  const name = sep >= 0 ? val.slice(sep + 2) : val;
+                  onChangeOptions({
+                    customPrinterPresetName: name,
+                    customPrinterPresetSlicer: slicer || undefined,
+                  });
+                }}
+              />
+            }
+          />
+        )}
         <SettingRow
           label={t("inspector.bedSurfaceLabel")}
           control={
@@ -306,6 +466,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           }
         />
         <SettingRow
+          label={t("inspector.speedModeLabel")}
+          hint={
+            inspect.hasCustomSpeeds
+              ? t("inspector.speedModeCustomHint")
+              : undefined
+          }
+          control={
+            <SelectControl
+              ariaLabel={t("inspector.speedModeLabel")}
+              value={activeSpeedMode}
+              options={speedOptions}
+              onChange={(val) =>
+                onChangeOptions({ speedMode: val as SpeedMode })
+              }
+            />
+          }
+        />
+        <SettingRow
           label={t("inspector.recenterLabel")}
           hint={t("inspector.recenterHint")}
           control={
@@ -321,11 +499,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       </div>
 
       <div>
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[#f1f5f9]">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <span className="whitespace-nowrap text-xs font-semibold text-[#f1f5f9]">
             {t("inspector.colorsHeading", { count: inspect.filaments.length })}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {Object.values(item.filamentOverrides).some(
               (ov) => ov.color !== undefined || ov.material !== undefined
             ) && (
@@ -338,30 +516,69 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {t("inspector.resetFilamentsButton")}
               </button>
             )}
-            {supportsMultiColor && inspect.hasMultiColorOverflow && (
-              <Badge tone="accent">{t("inspector.filamentChangeBadge")}</Badge>
-            )}
+            {supportsMultiColor &&
+              inspect.hasMultiColorOverflow &&
+              !item.fitToFourColors && (
+                <Badge tone="accent" className="px-2 text-[11px]">
+                  {t("inspector.filamentChangeBadge")}
+                </Badge>
+              )}
             {!supportsMultiColor && inspect.filaments.length > 1 && (
-              <Badge tone="warning">{t("inspector.singleExtruderBadge")}</Badge>
+              <Badge tone="warning" className="px-2 text-[11px]">
+                {t("inspector.singleExtruderBadge")}
+              </Badge>
             )}
           </div>
         </div>
-        <div className="flex flex-col gap-1.5">
-          {inspect.filaments.map((f) => (
-            <FilamentChip
-              key={f.index}
-              filament={f}
-              isVirtualChangeSlot={supportsMultiColor && f.index > 4}
-              override={item.filamentOverrides[f.index]}
-              availableMaterials={printerSpec?.supportedMaterials}
-              onChangeColor={(hex) =>
-                onChangeFilamentOverride(f.index, { color: hex })
-              }
-              onChangeMaterial={(material) =>
-                onChangeFilamentOverride(f.index, { material })
-              }
+        {hasSuggestedReduction && (
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[#252a36] bg-[#111319] px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-[11px] font-semibold text-[#f1f5f9]">
+                {t("inspector.fitToFourLabel")}
+              </div>
+              <div className="text-[10px] text-[#94a3b8]">
+                {t("inspector.fitToFourHint")}
+              </div>
+            </div>
+            <ToggleSwitch
+              ariaLabel={t("inspector.fitToFourLabel")}
+              checked={item.fitToFourColors}
+              onChange={onToggleFitToFourColors}
             />
-          ))}
+          </div>
+        )}
+        <div className="flex flex-col gap-1.5">
+          {inspect.filaments.map((f) => {
+            const targetHead =
+              item.fitToFourColors && hasSuggestedReduction
+                ? (item.colorReductionMap[f.index] ?? suggestedMap[f.index])
+                : undefined;
+            const isRep =
+              targetHead !== undefined &&
+              reductionRepsByHead.get(targetHead) === f.index;
+
+            return (
+              <FilamentChip
+                key={f.index}
+                filament={f}
+                isVirtualChangeSlot={supportsMultiColor && f.index > 4}
+                override={item.filamentOverrides[f.index]}
+                availableMaterials={printerSpec?.supportedMaterials}
+                reductionTargetHead={targetHead}
+                isReductionRepresentative={isRep}
+                reductionHeadLabels={reductionHeadLabels}
+                onChangeReductionTarget={(head) =>
+                  onChangeColorReductionTarget(f.index, head)
+                }
+                onChangeColor={(hex) =>
+                  onChangeFilamentOverride(f.index, { color: hex })
+                }
+                onChangeMaterial={(material) =>
+                  onChangeFilamentOverride(f.index, { material })
+                }
+              />
+            );
+          })}
         </div>
       </div>
 

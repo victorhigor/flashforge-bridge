@@ -4,8 +4,10 @@ pub mod infrastructure;
 pub mod presentation;
 
 use presentation::commands::{
-    convert_3mf_batch, convert_3mf_file, get_plate_mesh, get_profile_catalog, inspect_3mf_files,
-    open_in_slicer, read_locale_file, reveal_in_file_manager, AppContainer,
+    convert_3mf_batch, convert_3mf_file, detect_installed_slicer_presets,
+    get_linux_package_installer_kind, get_plate_mesh, get_profile_catalog, inspect_3mf_files,
+    install_linux_package_update, open_in_slicer, read_locale_file, reveal_in_file_manager,
+    AppContainer,
 };
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -27,7 +29,10 @@ pub fn run() {
             convert_3mf_batch,
             reveal_in_file_manager,
             open_in_slicer,
-            read_locale_file
+            read_locale_file,
+            get_linux_package_installer_kind,
+            install_linux_package_update,
+            detect_installed_slicer_presets
         ])
         .run(tauri::generate_context!())
         .expect("Error al ejecutar Flashforge Bridge");
@@ -485,6 +490,40 @@ mod tests {
 </model>"#;
 
         build_synthetic_3mf(&src, settings, model_xml);
+        // Asegurar que los 6 filamentos declarados esten referenciados en la malla
+        {
+            let mut patched = ZipThreeMfArchiveStore.read_archive(&src).unwrap();
+            patched.insert(
+                "3D/Objects/object_1.model".to_string(),
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="-10" y="-10" z="0"/>
+          <vertex x="10" y="-10" z="0"/>
+          <vertex x="10" y="10" z="0"/>
+          <vertex x="-10" y="10" z="0"/>
+          <vertex x="0" y="0" z="20"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="4" paint_color="4"/>
+          <triangle v1="1" v2="2" v3="4" paint_color="8"/>
+          <triangle v1="2" v2="3" v3="4" paint_color="0C"/>
+          <triangle v1="3" v2="0" v3="4" paint_color="1C"/>
+          <triangle v1="0" v2="2" v3="1" paint_color="2C"/>
+          <triangle v1="0" v2="3" v3="2" paint_color="3C"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build/>
+</model>"#
+                    .to_vec(),
+            );
+            ZipThreeMfArchiveStore.write_archive(&src, &patched).unwrap();
+        }
 
         let opts = ConversionOptions {
             output_dir: Some(tmp_dir.to_string_lossy().to_string()),
@@ -584,6 +623,40 @@ mod tests {
 </model>"#;
 
         build_synthetic_3mf(&src, settings, model_xml);
+        // Asegurar que los 6 filamentos declarados esten referenciados en la malla
+        {
+            let mut patched = ZipThreeMfArchiveStore.read_archive(&src).unwrap();
+            patched.insert(
+                "3D/Objects/object_1.model".to_string(),
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="-10" y="-10" z="0"/>
+          <vertex x="10" y="-10" z="0"/>
+          <vertex x="10" y="10" z="0"/>
+          <vertex x="-10" y="10" z="0"/>
+          <vertex x="0" y="0" z="20"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="4" paint_color="4"/>
+          <triangle v1="1" v2="2" v3="4" paint_color="8"/>
+          <triangle v1="2" v2="3" v3="4" paint_color="0C"/>
+          <triangle v1="3" v2="0" v3="4" paint_color="1C"/>
+          <triangle v1="0" v2="2" v3="1" paint_color="2C"/>
+          <triangle v1="0" v2="3" v3="2" paint_color="3C"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build/>
+</model>"#
+                    .to_vec(),
+            );
+            ZipThreeMfArchiveStore.write_archive(&src, &patched).unwrap();
+        }
 
         let opts = ConversionOptions {
             recenter_if_different_bed: true,
@@ -1892,7 +1965,7 @@ mod tests {
           <vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="20"/>
         </vertices>
         <triangles>
-          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+          <triangle v1="0" v2="2" v3="1" paint_color="4"/><triangle v1="0" v2="1" v3="3" paint_color="8"/>
           <triangle v1="1" v2="2" v3="3"/><triangle v1="2" v2="0" v3="3"/>
         </triangles>
       </mesh>
@@ -2075,7 +2148,7 @@ mod tests {
           <vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="20"/>
         </vertices>
         <triangles>
-          <triangle v1="0" v2="2" v3="1"/><triangle v1="0" v2="1" v3="3"/>
+          <triangle v1="0" v2="2" v3="1" paint_color="4"/><triangle v1="0" v2="1" v3="3" paint_color="8"/>
           <triangle v1="1" v2="2" v3="3"/><triangle v1="2" v2="0" v3="3"/>
         </triangles>
       </mesh>
@@ -2230,5 +2303,553 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_linux_updater_package_validation_args_and_pkexec_classification() {
+        use std::ffi::OsString;
+        use crate::infrastructure::linux_updater::{
+            classify_pkexec_output, LinuxInstallOutcome, LinuxPackageKind, TempPackageGuard,
+        };
+
+        // Validacion de magic bytes
+        assert!(LinuxPackageKind::Rpm
+            .validate_magic(&[0xED, 0xAB, 0xEE, 0xDB, 0x03, 0x00])
+            .is_ok());
+        assert!(LinuxPackageKind::Rpm.validate_magic(b"!<arch>\n").is_err());
+        assert!(LinuxPackageKind::Deb.validate_magic(b"!<arch>\n").is_ok());
+        assert!(LinuxPackageKind::Deb
+            .validate_magic(&[0xED, 0xAB, 0xEE, 0xDB])
+            .is_err());
+
+        // Construccion de comandos de instalacion
+        let rpm_path = Path::new("/tmp/test/package.rpm");
+        let (rpm_cmd, rpm_args) = LinuxPackageKind::Rpm.build_install_command(rpm_path);
+        assert_eq!(rpm_cmd, "rpm");
+        assert_eq!(
+            rpm_args,
+            vec![
+                OsString::from("-U"),
+                OsString::from("--nosignature"),
+                OsString::from("/tmp/test/package.rpm"),
+            ]
+        );
+
+        let deb_path = Path::new("/tmp/test/package.deb");
+        let (deb_cmd, deb_args) = LinuxPackageKind::Deb.build_install_command(deb_path);
+        assert_eq!(deb_cmd, "dpkg");
+        assert_eq!(
+            deb_args,
+            vec![OsString::from("-i"), OsString::from("/tmp/test/package.deb")]
+        );
+
+        // Clasificacion de resultados de pkexec
+        assert_eq!(
+            classify_pkexec_output(Some(0), b"", b""),
+            Ok(LinuxInstallOutcome::Installed)
+        );
+        assert_eq!(
+            classify_pkexec_output(Some(126), b"", b"Request dismissed"),
+            Ok(LinuxInstallOutcome::Cancelled)
+        );
+        let err = classify_pkexec_output(
+            Some(1),
+            b"",
+            b"\nerror: Failed dependencies:\n\tlibfoo is needed\n",
+        )
+        .unwrap_err();
+        assert_eq!(err, "error: Failed dependencies:");
+
+        let fallback_err = classify_pkexec_output(Some(2), b"", b"").unwrap_err();
+        assert!(fallback_err.contains("exit code 2"));
+
+        // Ciclo de vida RAII de TempPackageGuard
+        let saved_path = {
+            let guard =
+                TempPackageGuard::write(LinuxPackageKind::Rpm, &[0xED, 0xAB, 0xEE, 0xDB]).unwrap();
+            let path = guard.path().to_path_buf();
+            assert!(path.exists());
+            assert_eq!(std::fs::read(&path).unwrap(), vec![0xED, 0xAB, 0xEE, 0xDB]);
+            path
+        };
+        assert!(!saved_path.exists());
+    }
+
+    #[test]
+    fn test_paint_color_remap_roundtrip_and_painted_supports_detection() {
+        use std::collections::HashMap;
+        use crate::infrastructure::paint_decoder::{
+            collect_paint_color_usage, decode_paint_color, has_paint_support_enforcer,
+            remap_paint_color_hex,
+        };
+
+        let tri = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+
+        // Enforcer (upper=1 -> "4") vs Blocker (upper=2 -> "8") vs None ("0")
+        assert!(has_paint_support_enforcer("4"));
+        assert!(!has_paint_support_enforcer("8"));
+        assert!(!has_paint_support_enforcer("0"));
+        assert!(has_paint_support_enforcer("841"));
+        assert!(!has_paint_support_enforcer("881"));
+
+        // Usage counts
+        let mut counts = HashMap::new();
+        collect_paint_color_usage("841", 3, &mut counts);
+        assert_eq!(counts.get(&1), Some(&1));
+        assert_eq!(counts.get(&2), Some(&1));
+
+        // Remap simple leaves and subdivided trees
+        let mut remap = HashMap::new();
+        remap.insert(1, 1);
+        remap.insert(2, 2);
+        remap.insert(5, 2);
+        remap.insert(6, 4);
+
+        assert_eq!(remap_paint_color_hex("2C", &remap), "8");
+        assert_eq!(remap_paint_color_hex("3C", &remap), "1C");
+        let remapped_tree = remap_paint_color_hex("2C41", &remap);
+        assert_eq!(remapped_tree, "841");
+        let decoded: Vec<usize> = decode_paint_color(&remapped_tree, tri, 1)
+            .into_iter()
+            .map(|s| s.extruder)
+            .collect();
+        assert_eq!(decoded, vec![1, 2]);
+    }
+
+    #[test]
+    fn test_smart_cleanup_trims_unused_filaments_disables_prime_tower_enables_painted_supports_and_clamps_temps()
+    {
+        let container = AppContainer::build().unwrap();
+        let tmp_dir = std::env::temp_dir().join("ff_bridge_smart_cleanup_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let src = tmp_dir.join("SmartCleanup.3mf");
+
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "3D/3dmodel.model".to_string(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="Application">BambuStudio-02.04.00.70</metadata>
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+          <vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="20"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1" paint_supports="4"/>
+          <triangle v1="0" v2="1" v3="3"/>
+          <triangle v1="1" v2="2" v3="3"/>
+          <triangle v1="2" v2="0" v3="3"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 110 110 0"/></build>
+</model>"#
+                .to_vec(),
+        );
+        entries.insert(
+            "Metadata/model_settings.config".to_string(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="name" value="CleanupObj"/><metadata key="extruder" value="2"/></object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance>
+  </plate>
+</config>"#
+                .to_vec(),
+        );
+        let settings = json!({
+            "printable_area": ["0x0", "220x0", "220x220", "0x220"],
+            "filament_colour": ["#111111", "#FF5500", "#00FF00"],
+            "filament_type": ["PLA", "PLA", "PETG"],
+            "filament_settings_id": ["Bambu PLA", "Bambu PLA", "Bambu PETG"],
+            "nozzle_temperature": ["210", "310", "250"],
+            "textured_plate_temp": ["60", "130", "80"],
+            "enable_prime_tower": "1",
+            "enable_support": "0"
+        });
+        entries.insert(
+            "Metadata/project_settings.config".to_string(),
+            serde_json::to_vec_pretty(&settings).unwrap(),
+        );
+        ZipThreeMfArchiveStore.write_archive(&src, &entries).unwrap();
+
+        let opts = ConversionOptions {
+            target_printer_id: "ad5m".to_string(),
+            nozzle_diameter: "0.4".to_string(),
+            output_dir: Some(tmp_dir.to_string_lossy().to_string()),
+            ..Default::default()
+        };
+        let res = container.convert_service.convert_file(&src, &opts).unwrap();
+        let out_entries = ZipThreeMfArchiveStore
+            .read_archive(Path::new(&res.output_path))
+            .unwrap();
+        let cfg: Map<String, Value> =
+            serde_json::from_slice(out_entries.get("Metadata/project_settings.config").unwrap())
+                .unwrap();
+
+        // 2 filamentos sin usar recortados (solo se usa el slot #2 -> pasa a slot #1)
+        assert_eq!(res.report.trimmed_unused_filaments, 2);
+        assert_eq!(res.filament_count_final, 1);
+        assert_eq!(
+            cfg.get("filament_colour").and_then(Value::as_array),
+            Some(&vec![json!("#FF5500")])
+        );
+        // Torre de purga apagada
+        assert!(res.report.prime_tower_disabled);
+        assert_eq!(cfg.get("enable_prime_tower").and_then(Value::as_str), Some("0"));
+        // Soportes activados por pintura
+        assert!(res.report.painted_supports_enabled);
+        assert_eq!(cfg.get("enable_support").and_then(Value::as_str), Some("1"));
+        // Temperaturas limitadas a AD5M (280 °C boquilla, 110 °C cama)
+        assert!(res.report.clamped_temperatures >= 2);
+        assert_eq!(
+            cfg.get("nozzle_temperature").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str),
+            Some("280")
+        );
+        assert_eq!(
+            cfg.get("textured_plate_temp").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str),
+            Some("110")
+        );
+        assert_eq!(res.report.load_sheet.len(), 1);
+        assert_eq!(res.report.load_sheet[0].head_label, "T0");
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.code == "TEMPERATURE_CLAMPED"));
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.code == "PRIME_TOWER_DISABLED_SINGLE_COLOR"));
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.code == "PAINTED_SUPPORTS_ENABLED"));
+
+        let ms_xml = String::from_utf8(
+            out_entries
+                .get("Metadata/model_settings.config")
+                .unwrap()
+                .clone(),
+        )
+        .unwrap();
+        assert!(
+            ms_xml.contains(r#"key="extruder" value="1""#),
+            "Object extruder should be remapped from 2 to 1: {ms_xml}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_color_reduction_merges_more_than_4_colors_by_similarity_and_manual_remap() {
+        use std::collections::HashMap;
+        use crate::domain::models::ColorReductionConfig;
+
+        let container = AppContainer::build().unwrap();
+        let tmp_dir = std::env::temp_dir().join("ff_bridge_color_reduction_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let src = tmp_dir.join("SixColors.3mf");
+
+        let mut entries = BTreeMap::new();
+        entries.insert(
+            "3D/3dmodel.model".to_string(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <metadata name="Application">BambuStudio-02.04.00.70</metadata>
+  <resources>
+    <object id="1" type="model">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/><vertex x="20" y="0" z="0"/>
+          <vertex x="0" y="20" z="0"/><vertex x="0" y="0" z="20"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1" paint_color="4"/>
+          <triangle v1="0" v2="1" v3="3" paint_color="8"/>
+          <triangle v1="1" v2="2" v3="3" paint_color="0C"/>
+          <triangle v1="2" v2="0" v3="3" paint_color="1C"/>
+          <triangle v1="0" v2="2" v3="1" paint_color="2C"/>
+          <triangle v1="0" v2="1" v3="3" paint_color="3C"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 128 128 0"/></build>
+</model>"#
+                .to_vec(),
+        );
+        entries.insert(
+            "Metadata/model_settings.config".to_string(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1"><metadata key="name" value="SixColors"/><metadata key="extruder" value="1"/></object>
+  <plate>
+    <metadata key="plater_id" value="1"/>
+    <model_instance><metadata key="object_id" value="1"/><metadata key="instance_id" value="0"/></model_instance>
+  </plate>
+</config>"#
+                .to_vec(),
+        );
+        let settings = json!({
+            "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+            "filament_colour": ["#FFFFFF", "#111111", "#DC2626", "#2563EB", "#EF4444", "#3B82F6"],
+            "filament_type": ["PLA", "PLA", "PLA", "PLA", "PLA", "PLA"],
+            "filament_settings_id": ["Bambu PLA", "Bambu PLA", "Bambu PLA", "Bambu PLA", "Bambu PLA", "Bambu PLA"]
+        });
+        entries.insert(
+            "Metadata/project_settings.config".to_string(),
+            serde_json::to_vec_pretty(&settings).unwrap(),
+        );
+        ZipThreeMfArchiveStore.write_archive(&src, &entries).unwrap();
+
+        let mut manual = HashMap::new();
+        manual.insert(6, 1); // Forzar slot #6 hacia T0 (head 1)
+
+        let opts = ConversionOptions {
+            target_printer_id: "creator5".to_string(),
+            nozzle_diameter: "0.4".to_string(),
+            output_dir: Some(tmp_dir.to_string_lossy().to_string()),
+            color_reduction: Some(ColorReductionConfig {
+                enabled: true,
+                target_slots: 4,
+                manual_remap: manual,
+            }),
+            ..Default::default()
+        };
+
+        let res = container.convert_service.convert_file(&src, &opts).unwrap();
+        assert_eq!(res.filament_count_final, 4);
+        assert_eq!(res.report.merged_color_count, 2);
+        assert_eq!(res.report.load_sheet.len(), 4);
+        assert!(res
+            .report
+            .load_sheet[0]
+            .merged_from_slots
+            .iter()
+            .any(|m| m.original_index == 6));
+        assert!(res.warnings.iter().any(|w| w.code == "COLORS_MERGED_TO_4"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_speed_mode_toggle_designer_vs_printer_profile() {
+        use crate::domain::models::SpeedMode;
+
+        let container = AppContainer::build().unwrap();
+        let tmp_dir = std::env::temp_dir().join("ff_bridge_speed_mode_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let src = tmp_dir.join("SpeedMode.3mf");
+
+        let mut settings = Map::new();
+        settings.insert("printable_area".into(), json!(["0x0", "220x0", "220x220", "0x220"]));
+        settings.insert("layer_height".into(), json!("0.2"));
+        settings.insert("filament_colour".into(), json!(["#FFFFFF"]));
+        settings.insert("filament_type".into(), json!(["PLA"]));
+        settings.insert("outer_wall_speed".into(), json!(["85"]));
+        settings.insert("inner_wall_speed".into(), json!(["165"]));
+        let model_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <metadata name="Application">BambuStudio-02.06.00.51</metadata>
+  <resources><object id="2" type="model"><components><component p:path="/3D/Objects/object_1.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object></resources>
+  <build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 110 110 0"/></build>
+</model>"#;
+        build_synthetic_3mf(&src, settings, model_xml);
+
+        // Modo Designer (default)
+        let res_designer = container
+            .convert_service
+            .convert_file(
+                &src,
+                &ConversionOptions {
+                    target_printer_id: "ad5x".into(),
+                    output_dir: Some(tmp_dir.to_string_lossy().to_string()),
+                    speed_mode: SpeedMode::Designer,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let cfg_designer: Map<String, Value> = serde_json::from_slice(
+            ZipThreeMfArchiveStore
+                .read_archive(Path::new(&res_designer.output_path))
+                .unwrap()
+                .get("Metadata/project_settings.config")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg_designer.get("outer_wall_speed").and_then(Value::as_str),
+            Some("85")
+        );
+        assert!(res_designer
+            .warnings
+            .iter()
+            .any(|w| w.code == "DESIGNER_SPEEDS_APPLIED"));
+
+        // Modo PrinterProfile
+        let res_printer = container
+            .convert_service
+            .convert_file(
+                &src,
+                &ConversionOptions {
+                    target_printer_id: "ad5x".into(),
+                    output_dir: Some(tmp_dir.to_string_lossy().to_string()),
+                    speed_mode: SpeedMode::PrinterProfile,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let cfg_printer: Map<String, Value> = serde_json::from_slice(
+            ZipThreeMfArchiveStore
+                .read_archive(Path::new(&res_printer.output_path))
+                .unwrap()
+                .get("Metadata/project_settings.config")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg_printer.get("outer_wall_speed").and_then(Value::as_str),
+            Some("200")
+        );
+        assert!(res_printer
+            .warnings
+            .iter()
+            .any(|w| w.code == "PRINTER_SPEEDS_OVERRIDED_DESIGNER"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_slicer_preset_detection_sanitization_and_conversion_override() {
+        use crate::domain::ports::{ConversionContext, SettingsTransformer};
+        use crate::infrastructure::slicer_presets::{
+            detect_slicers_from_roots, load_sanitized_preset_overrides_from_roots,
+        };
+
+        let container = AppContainer::build().unwrap();
+        let tmp_dir = std::env::temp_dir().join("ff_bridge_slicer_presets_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let orca_root = tmp_dir.join("OrcaSlicer");
+        let orca_machine_dir = orca_root.join("user/default/machine");
+        std::fs::create_dir_all(&orca_machine_dir).unwrap();
+
+        let orca_ff_root = tmp_dir.join("Orca-Flashforge");
+        std::fs::create_dir_all(&orca_ff_root).unwrap();
+
+        // Preset de usuario con overrides mecanicos + credenciales sensibles que DEBEN filtrarse
+        let user_preset = json!({
+            "from": "User",
+            "inherits": "Flashforge Creator 5 0.4 nozzle",
+            "name": "Flashforge Creator 5 0.4",
+            "printer_settings_id": "Flashforge Creator 5 0.4",
+            "retraction_length": ["0.9"],
+            "machine_start_gcode": ";CUSTOM_START\nG28",
+            "host_type": "flashforge",
+            "print_host": "192.168.1.200",
+            "printhost_apikey": "secret_key_123",
+            "flashforge_serial_number": "SN-SECRET-999",
+            "custom_password": "nope"
+        });
+        std::fs::write(
+            orca_machine_dir.join("Flashforge Creator 5 0.4.json"),
+            serde_json::to_vec_pretty(&user_preset).unwrap(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            orca_root.join("OrcaSlicer.conf"),
+            serde_json::to_vec_pretty(&json!({
+                "presets": { "machine": "Flashforge Creator 5 0.4 nozzle" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let roots = vec![
+            ("OrcaSlicer", orca_root),
+            ("Orca-Flashforge", orca_ff_root),
+        ];
+        let info = detect_slicers_from_roots(&roots);
+        assert_eq!(info.installed_slicers, vec!["OrcaSlicer", "Orca-Flashforge"]);
+        let found = info
+            .presets
+            .iter()
+            .find(|p| p.name == "Flashforge Creator 5 0.4" && p.is_user_preset)
+            .expect("User preset should be detected");
+        assert_eq!(found.matched_printer_id.as_deref(), Some("creator5"));
+        assert_eq!(found.matched_nozzle.as_deref(), Some("0.4"));
+
+        let sanitized = load_sanitized_preset_overrides_from_roots(
+            &roots,
+            Some("OrcaSlicer"),
+            "Flashforge Creator 5 0.4",
+        );
+        assert_eq!(sanitized.get("retraction_length"), Some(&json!(["0.9"])));
+        assert_eq!(
+            sanitized.get("machine_start_gcode"),
+            Some(&json!(";CUSTOM_START\nG28"))
+        );
+        for forbidden in [
+            "host_type",
+            "print_host",
+            "printhost_apikey",
+            "flashforge_serial_number",
+            "custom_password",
+            "inherits",
+        ] {
+            assert!(
+                !sanitized.contains_key(forbidden),
+                "Sensitive/meta key '{forbidden}' must be stripped"
+            );
+        }
+
+        // Aplicar overrides en transform_project_settings_with_context
+        let src_cfg: Map<String, Value> = serde_json::from_value(json!({
+            "printable_area": ["0x0", "256x0", "256x256", "0x256"],
+            "filament_colour": ["#FFFFFF"],
+            "filament_type": ["PLA"]
+        }))
+        .unwrap();
+        let ctx = ConversionContext {
+            custom_machine_overrides: Some(("Flashforge Creator 5 0.4".to_string(), sanitized)),
+            ..Default::default()
+        };
+        let transformed =
+            crate::application::settings_converter::Creator5SettingsTransformer::new(
+                std::sync::Arc::clone(&container.repo),
+            )
+            .transform_project_settings_with_context(
+                &src_cfg,
+                &ConversionOptions::default(),
+                &ctx,
+            )
+            .unwrap();
+
+        assert_eq!(
+            transformed.config.get("printer_settings_id").and_then(Value::as_str),
+            Some("Flashforge Creator 5 0.4")
+        );
+        assert_eq!(
+            transformed.config.get("retraction_length"),
+            Some(&json!(["0.9"]))
+        );
+        assert!(!transformed.config.contains_key("print_host"));
+        assert!(!transformed.config.contains_key("printhost_apikey"));
+        assert!(!transformed.config.contains_key("flashforge_serial_number"));
+        assert!(transformed
+            .report
+            .entries
+            .iter()
+            .any(|e| e.key == "printer_settings_id" && e.detail == "Flashforge Creator 5 0.4"));
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

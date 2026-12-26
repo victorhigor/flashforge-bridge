@@ -3025,3 +3025,238 @@ impl PlateMeshExtractor for QuickXmlPlateExtractor {
         ))
     }
 }
+
+impl QuickXmlPlateExtractor {
+    fn scan_model_xml_usage(
+        xml_bytes: &[u8],
+        default_extruder: usize,
+        object_extruders: &HashMap<String, usize>,
+        allowed_object_ids: Option<&std::collections::HashSet<String>>,
+        scan: &mut ArchiveUsageScan,
+    ) {
+        let mut reader = Reader::from_reader(xml_bytes);
+        reader.config_mut().trim_text(false);
+        let mut buf = Vec::with_capacity(4096);
+
+        let mut current_obj_id: Option<String> = None;
+        let mut skip_current_obj = false;
+        let mut current_ext = default_extruder.max(1);
+
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(ref e)) => {
+                    let local = e.local_name();
+                    match local.as_ref() {
+                        b"object" => {
+                            let oid = Self::attr_val(e, b"id").unwrap_or_default();
+                            skip_current_obj = allowed_object_ids
+                                .map(|allowed| !allowed.contains(&oid))
+                                .unwrap_or(false);
+                            current_ext = object_extruders
+                                .get(&oid)
+                                .copied()
+                                .unwrap_or(default_extruder)
+                                .max(1);
+                            current_obj_id = Some(oid);
+                        }
+                        b"triangle" if !skip_current_obj => {
+                            Self::accumulate_triangle_usage(e, current_ext, scan);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(Event::Empty(ref e)) => {
+                    if !skip_current_obj && e.local_name().as_ref() == b"triangle" {
+                        Self::accumulate_triangle_usage(e, current_ext, scan);
+                    }
+                }
+                Ok(Event::End(ref e)) => {
+                    if e.local_name().as_ref() == b"object" && current_obj_id.is_some() {
+                        current_obj_id = None;
+                        skip_current_obj = false;
+                        current_ext = default_extruder.max(1);
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(_) => break,
+                _ => {}
+            }
+            buf.clear();
+        }
+    }
+
+    fn accumulate_triangle_usage(
+        e: &quick_xml::events::BytesStart<'_>,
+        default_extruder: usize,
+        scan: &mut ArchiveUsageScan,
+    ) {
+        use crate::infrastructure::paint_decoder::{
+            collect_paint_color_usage, has_paint_support_enforcer,
+        };
+
+        let mut paint_color: Option<String> = None;
+        let mut paint_supports: Option<String> = None;
+
+        for attr in e.attributes().flatten() {
+            let key = attr.key.as_ref();
+            if key == b"paint_color" || (paint_color.is_none() && key == b"slic3rpe:mmu_segmentation")
+            {
+                paint_color = std::str::from_utf8(attr.value.as_ref())
+                    .ok()
+                    .map(ToString::to_string);
+            } else if key == b"paint_supports" {
+                paint_supports = std::str::from_utf8(attr.value.as_ref())
+                    .ok()
+                    .map(ToString::to_string);
+            }
+        }
+
+        if let Some(ref ps) = paint_supports {
+            if has_paint_support_enforcer(ps) {
+                scan.has_painted_supports = true;
+            }
+        }
+
+        if let Some(ref pc) = paint_color {
+            if !pc.trim().is_empty() {
+                collect_paint_color_usage(pc, default_extruder, &mut scan.extruder_weights);
+                return;
+            }
+        }
+
+        *scan.extruder_weights.entry(default_extruder.max(1)).or_insert(0) += 1;
+    }
+
+    /// Escanea el archivo .3mf (mallas inline, objetos externos y cambios por capa)
+    /// para determinar pesos reales por extrusor (base 1) y si existen soportes pintados.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_archive_usage_and_supports(
+        archive_store: &dyn crate::domain::ports::ThreeMfArchiveStore,
+        source_path: &Path,
+        parsed_model: &Parsed3dModel,
+        model_settings: Option<&ParsedModelSettings>,
+        model_xml_bytes: Option<&[u8]>,
+        custom_gcode_xml: Option<&[u8]>,
+        kept_object_ids: Option<&std::collections::HashSet<String>>,
+        kept_external_paths: Option<&std::collections::HashSet<String>>,
+    ) -> ArchiveUsageScan {
+        let mut scan = ArchiveUsageScan::default();
+
+        // Mapear extrusores por objeto (inline) y por ruta externa (`3D/Objects/*.model`)
+        let mut inline_obj_extruders: HashMap<String, usize> = HashMap::new();
+        let mut external_defaults: HashMap<String, (usize, HashMap<String, usize>)> =
+            HashMap::new();
+
+        for (oid, res_obj) in &parsed_model.resources {
+            if let Some(allowed) = kept_object_ids {
+                if !allowed.contains(oid) {
+                    continue;
+                }
+            }
+            let obj_meta = model_settings.and_then(|ms| ms.objects.get(oid));
+            let obj_ext = obj_meta.map(|m| m.extruder).unwrap_or(1).max(1);
+            inline_obj_extruders.insert(oid.clone(), obj_ext);
+
+            for comp in &res_obj.components {
+                let path = comp.path.trim_start_matches('/').replace('\\', "/");
+                if path.is_empty() {
+                    let part_ext = obj_meta
+                        .and_then(|m| m.parts.get(&comp.object_id))
+                        .and_then(|p| p.extruder)
+                        .unwrap_or(obj_ext)
+                        .max(1);
+                    inline_obj_extruders.entry(comp.object_id.clone()).or_insert(part_ext);
+                    continue;
+                }
+                if let Some(kept_ext) = kept_external_paths {
+                    if !kept_ext.contains(&path) {
+                        continue;
+                    }
+                }
+                let part_ext = obj_meta
+                    .and_then(|m| m.parts.get(&comp.object_id))
+                    .and_then(|p| p.extruder)
+                    .unwrap_or(obj_ext)
+                    .max(1);
+                let entry = external_defaults
+                    .entry(path)
+                    .or_insert_with(|| (obj_ext, HashMap::new()));
+                entry.1.insert(comp.object_id.clone(), part_ext);
+            }
+        }
+
+        // Si el archivo tiene objetos raiz en model_settings sin componentes pero con triangulos inline
+        let has_inline_triangles = parsed_model
+            .resources
+            .values()
+            .any(|r| !r.inline_triangles.is_empty());
+        if let Some(bytes) = model_xml_bytes {
+            if has_inline_triangles || external_defaults.is_empty() {
+                Self::scan_model_xml_usage(bytes, 1, &inline_obj_extruders, kept_object_ids, &mut scan);
+            }
+        }
+
+        // Escanear archivos externos `3D/Objects/*.model`
+        let need_model_xml = model_xml_bytes.is_none() && (has_inline_triangles || external_defaults.is_empty());
+        let wanted_paths: std::collections::HashSet<String> =
+            external_defaults.keys().cloned().collect();
+        if !wanted_paths.is_empty() || need_model_xml {
+            if let Ok(selected) = archive_store.read_selected_entries(source_path, &|name| {
+                if need_model_xml && name == "3D/3dmodel.model" {
+                    return true;
+                }
+                wanted_paths.contains(name)
+            }) {
+                if need_model_xml {
+                    if let Some(bytes) = selected.get("3D/3dmodel.model") {
+                        Self::scan_model_xml_usage(
+                            bytes,
+                            1,
+                            &inline_obj_extruders,
+                            kept_object_ids,
+                            &mut scan,
+                        );
+                    }
+                }
+                for (path, (def_ext, part_exts)) in &external_defaults {
+                    if let Some(bytes) = selected.get(path) {
+                        Self::scan_model_xml_usage(bytes, *def_ext, part_exts, None, &mut scan);
+                    }
+                }
+            }
+        }
+
+        // Escanear cambios de color por altura de capa en `custom_gcode_per_layer.xml`
+        if let Some(xml_bytes) = custom_gcode_xml {
+            let mut reader = Reader::from_reader(xml_bytes);
+            let mut buf = Vec::new();
+            loop {
+                match reader.read_event_into(&mut buf) {
+                    Ok(Event::Start(ref e)) | Ok(Event::Empty(ref e)) => {
+                        if e.local_name().as_ref() == b"layer" {
+                            if let Some(ext) = Self::attr_val(e, b"extruder")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .filter(|&n| n >= 1)
+                            {
+                                *scan.extruder_weights.entry(ext).or_insert(0) += 10;
+                            }
+                        }
+                    }
+                    Ok(Event::Eof) => break,
+                    Err(_) => break,
+                    _ => {}
+                }
+                buf.clear();
+            }
+        }
+
+        scan
+    }
+}
+
+/// Resultado de escaneo rapido de uso de filamentos y soportes pintados.
+#[derive(Debug, Clone, Default)]
+pub struct ArchiveUsageScan {
+    pub extruder_weights: HashMap<usize, u64>,
+    pub has_painted_supports: bool,
+}

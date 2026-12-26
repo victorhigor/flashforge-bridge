@@ -85,7 +85,10 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
             <div className="min-w-0">
               <span className="font-semibold">{t("updater.errorTitle")}</span>
               {errorMessage && (
-                <span className="ml-2 truncate text-amber-300/80">
+                <span
+                  title={errorMessage}
+                  className="ml-2 break-words text-amber-300/80"
+                >
                   {errorMessage}
                 </span>
               )}

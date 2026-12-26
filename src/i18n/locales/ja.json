@@ -70,6 +70,11 @@
     "openInSlicer": "スライサーで開く",
     "printerLabel": "プリンター",
     "nozzleLabel": "ノズル",
+    "slicerPresetLabel": "スライサー設定",
+    "slicerPresetDefault": "公式内蔵プロファイル",
+    "slicerPresetHint": "選択したプリセット名を保持（IP・APIキー等の機密情報は除外）",
+    "slicerPresetRefreshTooltip": "OrcaSlicer / Orca-Flashforge のプリセットを再スキャン",
+    "slicerPresetOtherSuffix": "[他]",
     "bedSurfaceLabel": "ビルドプレート",
     "filamentProfileLabel": "フィラメント設定",
     "filamentBrandGeneric": "Generic (Flashforge)",
@@ -86,6 +91,15 @@
     "customColorLabel": "カスタム16進カラー",
     "resetColorButton": "元の色に戻す",
     "materialOverriddenHint": "{{material}} 設定と温度",
+    "speedModeLabel": "速度",
+    "speedModeDesigner": "作者設定 (.3mf)",
+    "speedModePrinter": "プリンター標準",
+    "speedModeCustomHint": "この .3mf にはカスタム速度・加速度が含まれています",
+    "fitToFourLabel": "4ヘッドに統合 (T0–T3)",
+    "fitToFourHint": "似た色を自動統合し、各スロットの割当先を変更できます",
+    "unusedSlotTag": "未使用",
+    "mergeTargetAria": "フィラメント #{{index}} の統合先ヘッド",
+    "viewReportButton": "レポートと T0–T3 装填表を表示",
     "designerSettingsHeading": "保持された作者の印刷設定",
     "pickAnotherFile": "別の .3mf ファイルを選択"
   },
@@ -128,7 +142,14 @@
     "MULTI_COLOR_FILAMENT_CHANGE": "{{count}} 色／フィラメントを検出しました。{{printer}} でフィラメント交換が行えるよう、すべて省略せずに保持しました。",
     "SINGLE_EXTRUDER_MULTICOLOR": "{{count}} 色を検出しましたが、{{printer}} はシングルエクストルーダー機です。手動交換やスライサーでの再割り当てのためカラー情報は保持しています。",
     "DIFFERENT_SOURCE_BED": "元のベッドサイズ {{srcW}}×{{srcD}} mm を検出しました。{{dstW}}×{{dstD}} mm ベッドに合わせて調整します。",
-    "PLATE_EXCEEDS_BED": "{{plateName}} は {{printer}} の造形範囲 ({{width}} × {{depth}} × {{height}} mm) を超えています。"
+    "PLATE_EXCEEDS_BED": "{{plateName}} は {{printer}} の造形範囲 ({{width}} × {{depth}} × {{height}} mm) を超えています。",
+    "PRIME_TOWER_DISABLED_SINGLE_COLOR": "有効なフィラメントが1色のみのため、プライムタワーを無効にしました。",
+    "PAINTED_SUPPORTS_ENABLED": "ペイントされたサポートを検出しました。手動で無効にしない限り自動で有効になります。",
+    "TEMPERATURE_CLAMPED": "{{count}} 件の温度設定を {{printer}} の上限（ノズル {{maxNozzle}} °C、ベッド {{maxBed}} °C）に制限しました。",
+    "DESIGNER_SPEEDS_APPLIED": ".3mf のカスタム速度・加速度 {{count}} 件を適用しました（うち {{clamped}} 件は上限内に調整）。",
+    "PRINTER_SPEEDS_OVERRIDED_DESIGNER": "プリンター標準速度を使用するため、.3mf の速度・加速度 {{count}} 件を無視しました。",
+    "UNUSED_FILAMENTS_TRIMMED": "書き出し形状で未使用のフィラメント {{count}} 個を削除しました。",
+    "COLORS_MERGED_TO_4": "知覚色差に基づき、余剰な {{merged}} 色を {{target}} ヘッドに統合しました。"
   },
   "errors": {
     "onlyThreeMf": ".3mf ファイルのみ対応しています。",
@@ -179,5 +200,32 @@
     "checkingUpdates": "確認中...",
     "closeButton": "閉じる",
     "closeAria": "バージョン情報を閉じる"
+  },
+  "report": {
+    "title": "変換レポートと装填表",
+    "subtitle": "{{fileName}} · {{printer}}",
+    "closeAria": "変換レポートを閉じる",
+    "closeButton": "閉じる",
+    "tabLoadSheet": "装填表 (T0–T3)",
+    "tabDetails": "変更内容 ({{count}})",
+    "copyLoadSheetButton": "装填表をコピー",
+    "copiedButton": "コピーしました！",
+    "nozzleTempLabel": "ノズル",
+    "bedTempLabel": "ベッド",
+    "paddingTag": "空き / 補完",
+    "mergedFromLabel": "統合元:",
+    "chipTrimmed": "未使用 {{count}} 件削除",
+    "chipMerged": "{{count}} 色統合",
+    "chipPrimeTowerOff": "プライムタワー無効",
+    "chipPaintedSupports": "ペイントサポート有効",
+    "chipClampedTemps": "温度 {{count}} 件制限",
+    "filterAll": "すべて",
+    "emptyCategory": "このカテゴリの項目はありません。",
+    "categories": {
+      "preserved": "保持",
+      "mapped": "変換",
+      "adjusted": "調整",
+      "discarded": "除外"
+    }
   }
 }

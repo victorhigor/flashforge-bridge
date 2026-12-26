@@ -533,6 +533,7 @@ impl QuickXmlModelTransformer {
         filament_slot_count: usize,
         kept_plate_ids: Option<&HashSet<usize>>,
         kept_object_ids: Option<&HashSet<String>>,
+        extruder_remap: Option<&HashMap<usize, usize>>,
     ) -> Result<Vec<u8>, ConverterError> {
         let mut reader = Reader::from_reader(xml_bytes);
         let mut writer = Writer::new(Cursor::new(Vec::with_capacity(xml_bytes.len() + 256)));
@@ -613,7 +614,8 @@ impl QuickXmlModelTransformer {
                             continue;
                         }
                         b"metadata" if in_object => {
-                            if Self::get_attr(e, b"key").as_deref() == Some("enable_support") {
+                            let key = Self::get_attr(e, b"key");
+                            if key.as_deref() == Some("enable_support") {
                                 object_has_support_meta = true;
                                 if force_disable_support {
                                     writer
@@ -621,6 +623,29 @@ impl QuickXmlModelTransformer {
                                         .map_err(|err| ConverterError::Xml(err.to_string()))?;
                                     buf.clear();
                                     continue;
+                                }
+                            } else if key.as_deref() == Some("extruder") {
+                                if let Some(remap) = extruder_remap {
+                                    if let Some(orig_ext) = Self::get_attr(e, b"value")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                        .filter(|&n| n >= 1)
+                                    {
+                                        if let Some(&mapped) = remap.get(&orig_ext) {
+                                            if mapped != orig_ext {
+                                                writer
+                                                    .write_event(make_meta(
+                                                        "extruder",
+                                                        &mapped.to_string(),
+                                                        false,
+                                                    ))
+                                                    .map_err(|err| {
+                                                        ConverterError::Xml(err.to_string())
+                                                    })?;
+                                                buf.clear();
+                                                continue;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -669,17 +694,40 @@ impl QuickXmlModelTransformer {
                         }
                     }
 
-                    if local.as_ref() == b"metadata"
-                        && in_object
-                        && Self::get_attr(e, b"key").as_deref() == Some("enable_support")
-                    {
-                        object_has_support_meta = true;
-                        if force_disable_support {
-                            writer
-                                .write_event(make_meta("enable_support", "0", true))
-                                .map_err(|err| ConverterError::Xml(err.to_string()))?;
-                            buf.clear();
-                            continue;
+                    if local.as_ref() == b"metadata" && in_object {
+                        let key = Self::get_attr(e, b"key");
+                        if key.as_deref() == Some("enable_support") {
+                            object_has_support_meta = true;
+                            if force_disable_support {
+                                writer
+                                    .write_event(make_meta("enable_support", "0", true))
+                                    .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                                buf.clear();
+                                continue;
+                            }
+                        } else if key.as_deref() == Some("extruder") {
+                            if let Some(remap) = extruder_remap {
+                                if let Some(orig_ext) = Self::get_attr(e, b"value")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                                    .filter(|&n| n >= 1)
+                                {
+                                    if let Some(&mapped) = remap.get(&orig_ext) {
+                                        if mapped != orig_ext {
+                                            writer
+                                                .write_event(make_meta(
+                                                    "extruder",
+                                                    &mapped.to_string(),
+                                                    true,
+                                                ))
+                                                .map_err(|err| {
+                                                    ConverterError::Xml(err.to_string())
+                                                })?;
+                                            buf.clear();
+                                            continue;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -789,6 +837,160 @@ impl QuickXmlModelTransformer {
 
         Ok(writer.into_inner().into_inner())
     }
+
+    /// Reescribe atributos `paint_color` y `slic3rpe:mmu_segmentation` en `<triangle>`
+    /// cuando los indices de extrusor se recortan o fusionan.
+    pub(crate) fn rewrite_mesh_paint_colors(
+        xml_bytes: &[u8],
+        remap: &HashMap<usize, usize>,
+    ) -> Result<(Vec<u8>, bool), ConverterError> {
+        use crate::infrastructure::paint_decoder::remap_paint_color_hex;
+
+        let has_identity_only = remap.iter().all(|(k, v)| k == v);
+        if remap.is_empty() || has_identity_only {
+            return Ok((xml_bytes.to_vec(), false));
+        }
+
+        let mut reader = Reader::from_reader(xml_bytes);
+        let mut writer = Writer::new(Cursor::new(Vec::with_capacity(xml_bytes.len() + 128)));
+        let mut buf = Vec::with_capacity(4096);
+        let mut changed = false;
+
+        let rewrite_tri = |e: &BytesStart<'_>, changed: &mut bool| -> BytesStart<'static> {
+            let name_bytes = e.name();
+            let mut elem = BytesStart::new(
+                std::str::from_utf8(name_bytes.as_ref()).unwrap_or("triangle"),
+            );
+            for attr in e.attributes().flatten() {
+                let k = attr.key.as_ref();
+                if k == b"paint_color" || k == b"slic3rpe:mmu_segmentation" {
+                    if let Ok(raw) = std::str::from_utf8(attr.value.as_ref()) {
+                        let next = remap_paint_color_hex(raw, remap);
+                        if next != raw {
+                            *changed = true;
+                        }
+                        let k_str = std::str::from_utf8(k).unwrap_or("paint_color");
+                        elem.push_attribute((k_str, next.as_str()));
+                        continue;
+                    }
+                }
+                elem.push_attribute((k, attr.value.as_ref()));
+            }
+            elem.into_owned()
+        };
+
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"triangle" => {
+                    let elem = rewrite_tri(e, &mut changed);
+                    writer
+                        .write_event(Event::Start(elem))
+                        .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                }
+                Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"triangle" => {
+                    let elem = rewrite_tri(e, &mut changed);
+                    writer
+                        .write_event(Event::Empty(elem))
+                        .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                }
+                Ok(Event::Eof) => break,
+                Ok(ev) => {
+                    writer
+                        .write_event(ev.into_owned())
+                        .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                }
+                Err(err) => return Err(ConverterError::Xml(err.to_string())),
+            }
+            buf.clear();
+        }
+
+        if changed {
+            Ok((writer.into_inner().into_inner(), true))
+        } else {
+            Ok((xml_bytes.to_vec(), false))
+        }
+    }
+
+    /// Remapea los indices `extruder` y el atributo `color` en `Metadata/custom_gcode_per_layer.xml`.
+    pub(crate) fn rewrite_custom_gcode_per_layer_xml(
+        xml_bytes: &[u8],
+        remap: &HashMap<usize, usize>,
+        final_colors: &[String],
+    ) -> Result<(Vec<u8>, bool), ConverterError> {
+        let mut reader = Reader::from_reader(xml_bytes);
+        let mut writer = Writer::new(Cursor::new(Vec::with_capacity(xml_bytes.len() + 64)));
+        let mut buf = Vec::new();
+        let mut changed = false;
+
+        let rewrite_layer = |e: &BytesStart<'_>, changed: &mut bool| -> BytesStart<'static> {
+            let name_bytes = e.name();
+            let mut elem = BytesStart::new(
+                std::str::from_utf8(name_bytes.as_ref()).unwrap_or("layer"),
+            );
+            let mapped_ext = Self::get_attr(e, b"extruder")
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|&n| n >= 1)
+                .map(|orig| remap.get(&orig).copied().unwrap_or(orig));
+            for attr in e.attributes().flatten() {
+                let k = attr.key.as_ref();
+                if k == b"extruder" {
+                    if let Some(m) = mapped_ext {
+                        let orig = std::str::from_utf8(attr.value.as_ref()).unwrap_or("");
+                        let m_str = m.to_string();
+                        if orig != m_str {
+                            *changed = true;
+                        }
+                        elem.push_attribute(("extruder", m_str.as_str()));
+                        continue;
+                    }
+                } else if k == b"color" {
+                    if let Some(m) = mapped_ext {
+                        if let Some(col) = final_colors.get(m - 1) {
+                            let orig = std::str::from_utf8(attr.value.as_ref()).unwrap_or("");
+                            if orig != col {
+                                *changed = true;
+                            }
+                            elem.push_attribute(("color", col.as_str()));
+                            continue;
+                        }
+                    }
+                }
+                elem.push_attribute((k, attr.value.as_ref()));
+            }
+            elem.into_owned()
+        };
+
+        loop {
+            match reader.read_event_into(&mut buf) {
+                Ok(Event::Start(ref e)) if e.local_name().as_ref() == b"layer" => {
+                    let elem = rewrite_layer(e, &mut changed);
+                    writer
+                        .write_event(Event::Start(elem))
+                        .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                }
+                Ok(Event::Empty(ref e)) if e.local_name().as_ref() == b"layer" => {
+                    let elem = rewrite_layer(e, &mut changed);
+                    writer
+                        .write_event(Event::Empty(elem))
+                        .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                }
+                Ok(Event::Eof) => break,
+                Ok(ev) => {
+                    writer
+                        .write_event(ev.into_owned())
+                        .map_err(|err| ConverterError::Xml(err.to_string()))?;
+                }
+                Err(err) => return Err(ConverterError::Xml(err.to_string())),
+            }
+            buf.clear();
+        }
+
+        if changed {
+            Ok((writer.into_inner().into_inner(), true))
+        } else {
+            Ok((xml_bytes.to_vec(), false))
+        }
+    }
 }
 
 impl XmlModelTransformer for QuickXmlModelTransformer {
@@ -824,6 +1026,7 @@ impl XmlModelTransformer for QuickXmlModelTransformer {
             enable_support,
             false,
             filament_slot_count,
+            None,
             None,
             None,
         )

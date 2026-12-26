@@ -70,6 +70,11 @@
     "openInSlicer": "Abrir en slicer",
     "printerLabel": "Impresora",
     "nozzleLabel": "Boquilla",
+    "slicerPresetLabel": "Preset del slicer",
+    "slicerPresetDefault": "Perfil oficial embebido",
+    "slicerPresetHint": "Usa el nombre exacto del preset; excluye datos privados de red/API",
+    "slicerPresetRefreshTooltip": "Volver a buscar presets en OrcaSlicer / Orca-Flashforge",
+    "slicerPresetOtherSuffix": "[otro]",
     "bedSurfaceLabel": "Superficie de cama",
     "filamentProfileLabel": "Perfil filamento",
     "filamentBrandGeneric": "Generic (Flashforge)",
@@ -86,6 +91,15 @@
     "customColorLabel": "Color hexadecimal personalizado",
     "resetColorButton": "Restaurar color original",
     "materialOverriddenHint": "Perfil y temp. {{material}}",
+    "speedModeLabel": "Velocidades",
+    "speedModeDesigner": "Diseñador (.3mf)",
+    "speedModePrinter": "Perfil de impresora",
+    "speedModeCustomHint": "Este .3mf trae velocidades/aceleraciones personalizadas",
+    "fitToFourLabel": "Ajustar a 4 cabezales (T0–T3)",
+    "fitToFourHint": "Fusiona colores similares; puedes reasignar cada uno abajo",
+    "unusedSlotTag": "Sin usar",
+    "mergeTargetAria": "Cabezal destino para el filamento #{{index}}",
+    "viewReportButton": "Ver reporte y hoja de carga T0–T3",
     "designerSettingsHeading": "Ajustes del diseñador conservados",
     "pickAnotherFile": "Elegir otro archivo .3mf"
   },
@@ -128,7 +142,14 @@
     "MULTI_COLOR_FILAMENT_CHANGE": "Se detectaron {{count}} colores/filamentos. Todos se conservaron intactos para que {{printer}} gestione el cambio de filamento.",
     "SINGLE_EXTRUDER_MULTICOLOR": "Se detectaron {{count}} colores, pero {{printer}} tiene un solo extrusor. Se conservaron los colores para cambio manual o reasignación en el slicer.",
     "DIFFERENT_SOURCE_BED": "Cama origen de {{srcW}}×{{srcD}} mm detectada; se ajustará a la cama de {{dstW}}×{{dstD}} mm.",
-    "PLATE_EXCEEDS_BED": "{{plateName}} excede los límites de {{printer}} ({{width}} × {{depth}} × {{height}} mm)."
+    "PLATE_EXCEEDS_BED": "{{plateName}} excede los límites de {{printer}} ({{width}} × {{depth}} × {{height}} mm).",
+    "PRIME_TOWER_DISABLED_SINGLE_COLOR": "Se desactivó la torre de purga porque solo queda 1 color activo.",
+    "PAINTED_SUPPORTS_ENABLED": "Se detectaron soportes pintados; los soportes se activarán automáticamente salvo que los desactives manualmente.",
+    "TEMPERATURE_CLAMPED": "Se limitaron {{count}} temperatura(s) al rango de {{printer}} (máx. boquilla {{maxNozzle}} °C, máx. cama {{maxBed}} °C).",
+    "DESIGNER_SPEEDS_APPLIED": "Se aplicaron {{count}} velocidad(es)/aceleración(es) del .3mf ({{clamped}} acotadas al límite de la impresora).",
+    "PRINTER_SPEEDS_OVERRIDED_DESIGNER": "Se usan las velocidades oficiales de la impresora; se ignoraron {{count}} ajuste(s) del .3mf.",
+    "UNUSED_FILAMENTS_TRIMMED": "Se recortaron {{count}} filamento(s) sin usar en la geometría exportada.",
+    "COLORS_MERGED_TO_4": "Se fusionaron {{merged}} color(es) extra en {{target}} cabezales por similitud perceptual."
   },
   "errors": {
     "onlyThreeMf": "Solo se admiten archivos con extensión .3mf.",
@@ -179,5 +200,32 @@
     "checkingUpdates": "Buscando...",
     "closeButton": "Cerrar",
     "closeAria": "Cerrar ventana Acerca de"
+  },
+  "report": {
+    "title": "Reporte de conversión y hoja de carga",
+    "subtitle": "{{fileName}} · {{printer}}",
+    "closeAria": "Cerrar reporte de conversión",
+    "closeButton": "Cerrar",
+    "tabLoadSheet": "Hoja de carga (T0–T3)",
+    "tabDetails": "Cambios ({{count}})",
+    "copyLoadSheetButton": "Copiar hoja de carga",
+    "copiedButton": "¡Copiado!",
+    "nozzleTempLabel": "Boquilla",
+    "bedTempLabel": "Cama",
+    "paddingTag": "Vacío / relleno",
+    "mergedFromLabel": "Fusionados:",
+    "chipTrimmed": "{{count}} sin usar recortados",
+    "chipMerged": "{{count}} colores fusionados",
+    "chipPrimeTowerOff": "Torre de purga apagada",
+    "chipPaintedSupports": "Soportes pintados activados",
+    "chipClampedTemps": "{{count}} temp. limitadas",
+    "filterAll": "Todos",
+    "emptyCategory": "No hay entradas en esta categoría.",
+    "categories": {
+      "preserved": "Preservado",
+      "mapped": "Mapeado",
+      "adjusted": "Ajustado",
+      "discarded": "Descartado"
+    }
   }
 }

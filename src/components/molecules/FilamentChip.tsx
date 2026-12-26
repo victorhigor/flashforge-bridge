@@ -9,6 +9,13 @@ interface FilamentChipProps {
   isVirtualChangeSlot?: boolean;
   override?: FilamentOverride;
   availableMaterials?: string[];
+  /** Cuando el ajuste a 4 cabezales esta activo: numero de cabezal destino (1..=4). */
+  reductionTargetHead?: number;
+  /** true si este slot es uno de los 4 cabezales representativos (no fusionado). */
+  isReductionRepresentative?: boolean;
+  /** Lista de etiquetas de destino disponibles para reasignacion manual (ej. T0..T3). */
+  reductionHeadLabels?: Array<{ headIndex: number; label: string }>;
+  onChangeReductionTarget?: (targetHead: number) => void;
   onChangeColor?: (hex: string | undefined) => void;
   onChangeMaterial?: (material: string | undefined) => void;
 }
@@ -18,6 +25,10 @@ export const FilamentChip: React.FC<FilamentChipProps> = ({
   isVirtualChangeSlot = false,
   override,
   availableMaterials,
+  reductionTargetHead,
+  isReductionRepresentative = false,
+  reductionHeadLabels,
+  onChangeReductionTarget,
   onChangeColor,
   onChangeMaterial,
 }) => {
@@ -31,6 +42,10 @@ export const FilamentChip: React.FC<FilamentChipProps> = ({
   const isMaterialOverridden =
     Boolean(override?.material) &&
     override!.material!.toUpperCase() !== filament.material.toUpperCase();
+
+  const isMergedIntoHead =
+    reductionTargetHead !== undefined && !isReductionRepresentative;
+  const isUnused = !filament.usedInModel;
 
   const materialOptions: string[] = [];
   if (availableMaterials && availableMaterials.length > 0) {
@@ -60,9 +75,11 @@ export const FilamentChip: React.FC<FilamentChipProps> = ({
           : `${filament.sourceProfile} -> ${filament.mappedProfile}`
       }
       className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
-        isColorOverridden || isMaterialOverridden
-          ? "border-[#38bdf8]/45 bg-[#111722]"
-          : "border-[#252a36] bg-[#111319]"
+        isUnused
+          ? "border-[#252a36]/60 bg-[#0e1015]/70 opacity-65"
+          : isColorOverridden || isMaterialOverridden
+            ? "border-[#38bdf8]/45 bg-[#111722]"
+            : "border-[#252a36] bg-[#111319]"
       }`}
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -115,23 +132,52 @@ export const FilamentChip: React.FC<FilamentChipProps> = ({
             {effectiveMaterial}
           </span>
         )}
-        {isVirtualChangeSlot && (
-          <span className="shrink-0 rounded bg-[#3b82f6]/18 px-1.5 py-0.5 text-[10px] font-medium text-[#60a5fa]">
-            {t("inspector.swapSlotTag")}
+        {isUnused && (
+          <span className="shrink-0 rounded bg-[#252a36] px-1.5 py-0.5 text-[10px] font-medium text-[#94a3b8]">
+            {t("inspector.unusedSlotTag")}
           </span>
         )}
+        {!isUnused && isReductionRepresentative && reductionTargetHead && (
+          <span className="shrink-0 rounded bg-[#34d399]/18 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#34d399]">
+            T{reductionTargetHead - 1}
+          </span>
+        )}
+        {!isUnused &&
+          !isReductionRepresentative &&
+          reductionTargetHead === undefined &&
+          isVirtualChangeSlot && (
+            <span className="shrink-0 rounded bg-[#3b82f6]/18 px-1.5 py-0.5 text-[10px] font-medium text-[#60a5fa]">
+              {t("inspector.swapSlotTag")}
+            </span>
+          )}
       </div>
-      <span
-        className={`truncate text-[11px] ${
-          isMaterialOverridden ? "text-[#7dd3fc]" : "text-[#94a3b8]"
-        }`}
-      >
-        {isMaterialOverridden
-          ? t("inspector.materialOverriddenHint", {
-              material: effectiveMaterial,
-            })
-          : filament.mappedProfile}
-      </span>
+
+      {isMergedIntoHead && reductionHeadLabels && onChangeReductionTarget ? (
+        <select
+          aria-label={t("inspector.mergeTargetAria", { index: filament.index })}
+          value={reductionTargetHead}
+          onChange={(e) => onChangeReductionTarget(Number(e.target.value))}
+          className="shrink-0 cursor-pointer rounded border border-[#38bdf8]/45 bg-[#0c1a2e] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#7dd3fc] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38bdf8]"
+        >
+          {reductionHeadLabels.map((h) => (
+            <option key={h.headIndex} value={h.headIndex}>
+              → {h.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span
+          className={`truncate text-[11px] ${
+            isMaterialOverridden ? "text-[#7dd3fc]" : "text-[#94a3b8]"
+          }`}
+        >
+          {isMaterialOverridden
+            ? t("inspector.materialOverriddenHint", {
+                material: effectiveMaterial,
+              })
+            : filament.mappedProfile}
+        </span>
+      )}
     </div>
   );
 };

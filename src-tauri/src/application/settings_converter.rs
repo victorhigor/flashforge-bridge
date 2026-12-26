@@ -4,10 +4,13 @@ use serde_json::{Map, Value};
 
 use crate::domain::errors::ConverterError;
 use crate::domain::models::{
-    BedBounds, ConversionOptions, ConversionWarning, FilamentOverride, ResolvedFilamentProfile,
-    WarningLevel,
+    BedBounds, BedType, ConversionOptions, ConversionReport, ConversionWarning, FilamentOverride,
+    LoadSheetEntry, MergedSourceColor, ReportCategory, ReportEntry, ResolvedFilamentProfile,
+    SpeedMode, WarningLevel,
 };
-use crate::domain::ports::{ProfileRepository, SettingsTransformer, TransformedSettings};
+use crate::domain::ports::{
+    ConversionContext, ProfileRepository, SettingsTransformer, TransformedSettings,
+};
 
 const DESIGNER_PROCESS_KEYS: &[&str] = &[
     "layer_height",
@@ -341,6 +344,64 @@ impl<R: ProfileRepository> Creator5SettingsTransformer<R> {
         }
     }
 
+    /// Devuelve cuantas claves de velocidad o aceleracion del .3mf difieren del perfil base destino.
+    pub fn count_custom_speed_overrides(
+        source_config: &Map<String, Value>,
+        process_settings: &Map<String, Value>,
+    ) -> usize {
+        let source_process_diffs = Self::extract_source_process_diffs(source_config);
+        let mut count = 0usize;
+        for (keys, is_accel) in [
+            (DESIGNER_SPEED_KEYS, false),
+            (DESIGNER_ACCELERATION_KEYS, true),
+        ] {
+            for &key in keys {
+                let Some(src_val) = source_config.get(key) else {
+                    continue;
+                };
+                let exists_in_target = process_settings.contains_key(key);
+                if !exists_in_target
+                    && !source_process_diffs.is_empty()
+                    && !source_process_diffs.contains(key)
+                {
+                    continue;
+                }
+                let Some(coerced) =
+                    Self::coerce_scalar_for_target(src_val, process_settings.get(key))
+                else {
+                    continue;
+                };
+                if is_accel && !source_process_diffs.contains(key) {
+                    let src_is_zero = Self::value_as_string(&coerced)
+                        .map(|s| s.trim() == "0")
+                        .unwrap_or(false);
+                    let target_nonzero = process_settings
+                        .get(key)
+                        .and_then(Self::value_as_string)
+                        .map(|s| s.trim() != "0")
+                        .unwrap_or(false);
+                    if src_is_zero && target_nonzero {
+                        continue;
+                    }
+                }
+                let base_val = process_settings
+                    .get(key)
+                    .map(|v| Self::normalize_process_value(key, v.clone()));
+                if base_val.as_ref() != Some(&coerced) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    pub fn has_custom_speed_overrides(
+        source_config: &Map<String, Value>,
+        process_settings: &Map<String, Value>,
+    ) -> bool {
+        Self::count_custom_speed_overrides(source_config, process_settings) > 0
+    }
+
     fn extract_source_process_diffs(source_config: &Map<String, Value>) -> HashSet<String> {
         source_config
             .get("different_settings_to_system")
@@ -514,7 +575,21 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
         source_config: &Map<String, Value>,
         options: &ConversionOptions,
     ) -> Result<TransformedSettings, ConverterError> {
+        self.transform_project_settings_with_context(
+            source_config,
+            options,
+            &ConversionContext::default(),
+        )
+    }
+
+    fn transform_project_settings_with_context(
+        &self,
+        source_config: &Map<String, Value>,
+        options: &ConversionOptions,
+        ctx: &ConversionContext,
+    ) -> Result<TransformedSettings, ConverterError> {
         let mut warnings = Vec::new();
+        let mut report_entries: Vec<ReportEntry> = Vec::new();
         let printer_spec = self.repo.get_printer_spec(&options.target_printer_id)?;
         let machine = self
             .repo
@@ -540,6 +615,12 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             layer_height,
         )?;
 
+        report_entries.push(ReportEntry {
+            category: ReportCategory::Mapped,
+            key: "process_profile".to_string(),
+            detail: process.id.clone(),
+        });
+
         let src_colors = Self::extract_string_list(source_config, "filament_colour");
         let src_types = Self::extract_string_list(source_config, "filament_type");
         let src_profiles = Self::extract_string_list(source_config, "filament_settings_id");
@@ -550,33 +631,76 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             .max(src_profiles.len())
             .max(1);
 
-        // Regla de slots por impresora:
-        // - Maquinas multicolor (Creator 5/Pro, AD5X): minimo 4 slots; si hay 5+ colores los conserva todos.
-        // - Maquinas de 1 extrusor (AD5M/Pro): conserva exactamente los colores originales del proyecto.
-        let slot_count = original_count.max(printer_spec.min_filament_slots);
+        // Slots activos tras recorte de filamentos sin usar y/o reduccion a 4 colores
+        let active_slots: Vec<usize> = match ctx.active_source_slots {
+            Some(ref list) if !list.is_empty() => list.clone(),
+            _ => (1..=original_count).collect(),
+        };
+        let active_count = active_slots.len().max(1);
+        let slot_count = active_count.max(printer_spec.min_filament_slots);
 
-        if printer_spec.supports_multi_color_hardware && original_count > 4 {
+        let merged_color_count: usize = ctx.merged_sources.values().map(|v| v.len()).sum();
+
+        if ctx.trimmed_unused_count > 0 {
             let mut params = HashMap::new();
-            params.insert("count".to_string(), original_count.to_string());
+            params.insert("count".to_string(), ctx.trimmed_unused_count.to_string());
+            warnings.push(ConversionWarning {
+                level: WarningLevel::Info,
+                code: "UNUSED_FILAMENTS_TRIMMED".to_string(),
+                message: format!(
+                    "Removed {} unused filament slot(s) not referenced by the exported geometry.",
+                    ctx.trimmed_unused_count
+                ),
+                params: Some(params),
+            });
+            report_entries.push(ReportEntry {
+                category: ReportCategory::Discarded,
+                key: "unused_filaments".to_string(),
+                detail: format!("{} slot(s) removed", ctx.trimmed_unused_count),
+            });
+        }
+
+        if merged_color_count > 0 {
+            let mut params = HashMap::new();
+            params.insert("merged".to_string(), merged_color_count.to_string());
+            params.insert("target".to_string(), active_count.to_string());
+            warnings.push(ConversionWarning {
+                level: WarningLevel::Info,
+                code: "COLORS_MERGED_TO_4".to_string(),
+                message: format!(
+                    "Merged {merged_color_count} extra color(s) into {active_count} heads by perceptual similarity."
+                ),
+                params: Some(params),
+            });
+            report_entries.push(ReportEntry {
+                category: ReportCategory::Adjusted,
+                key: "color_reduction".to_string(),
+                detail: format!("{merged_color_count} merged -> {active_count} heads"),
+            });
+        }
+
+        if printer_spec.supports_multi_color_hardware && active_count > 4 {
+            let mut params = HashMap::new();
+            params.insert("count".to_string(), active_count.to_string());
             params.insert("printer".to_string(), printer_spec.name.clone());
             warnings.push(ConversionWarning {
                 level: WarningLevel::Info,
                 code: "MULTI_COLOR_FILAMENT_CHANGE".to_string(),
                 message: format!(
-                    "This model uses {original_count} colors/filaments. All were preserved without truncation for {}.",
+                    "This model uses {active_count} colors/filaments. All were preserved without truncation for {}.",
                     printer_spec.name
                 ),
                 params: Some(params),
             });
-        } else if !printer_spec.supports_multi_color_hardware && original_count > 1 {
+        } else if !printer_spec.supports_multi_color_hardware && active_count > 1 {
             let mut params = HashMap::new();
-            params.insert("count".to_string(), original_count.to_string());
+            params.insert("count".to_string(), active_count.to_string());
             params.insert("printer".to_string(), printer_spec.name.clone());
             warnings.push(ConversionWarning {
                 level: WarningLevel::Info,
                 code: "SINGLE_EXTRUDER_MULTICOLOR".to_string(),
                 message: format!(
-                    "This model uses {original_count} colors, while {} is a single-extruder printer. Colors were preserved for manual filament swaps or slicer reassignment.",
+                    "This model uses {active_count} colors, while {} is a single-extruder printer. Colors were preserved for manual filament swaps or slicer reassignment.",
                     printer_spec.name
                 ),
                 params: Some(params),
@@ -594,13 +718,16 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
         let mut resolved_filaments: Vec<ResolvedFilamentProfile> = Vec::with_capacity(slot_count);
         let mut final_colors: Vec<String> = Vec::with_capacity(slot_count);
         let mut material_overridden_slots: Vec<bool> = vec![false; slot_count];
+        let mut slot_source_indices: Vec<Option<usize>> = Vec::with_capacity(slot_count);
 
         for idx in 0..slot_count {
-            let slot_index = idx + 1;
-            let slot_ov = override_map.get(&slot_index).copied();
+            let orig_slot_opt = active_slots.get(idx).copied();
+            slot_source_indices.push(orig_slot_opt);
+            let orig_idx_0 = orig_slot_opt.map(|s| s.saturating_sub(1));
+            let slot_ov = orig_slot_opt.and_then(|s| override_map.get(&s).copied());
 
-            let base_color = src_colors
-                .get(idx)
+            let base_color = orig_idx_0
+                .and_then(|oi| src_colors.get(oi))
                 .filter(|c| !c.trim().is_empty())
                 .cloned()
                 .unwrap_or_else(|| "#FFFFFF".to_string());
@@ -609,13 +736,13 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
                 .and_then(Self::normalize_hex_color)
                 .unwrap_or(base_color);
 
-            let base_mat = src_types
-                .get(idx)
+            let base_mat = orig_idx_0
+                .and_then(|oi| src_types.get(oi))
                 .cloned()
                 .or_else(|| src_types.last().cloned())
                 .unwrap_or_else(|| "PLA".to_string());
-            let base_src_prof = src_profiles
-                .get(idx)
+            let base_src_prof = orig_idx_0
+                .and_then(|oi| src_profiles.get(oi))
                 .cloned()
                 .or_else(|| src_profiles.last().cloned())
                 .unwrap_or_default();
@@ -643,6 +770,14 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
                 &src_prof,
             )?;
 
+            if let Some(orig_s) = orig_slot_opt {
+                report_entries.push(ReportEntry {
+                    category: ReportCategory::Mapped,
+                    key: format!("filament_slot_{}", idx + 1),
+                    detail: format!("#{orig_s} {} -> {}", resolved.material_type, resolved.id),
+                });
+            }
+
             final_colors.push(color);
             resolved_filaments.push(resolved);
         }
@@ -655,10 +790,42 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             }
         }
 
-        // 1. Base: maquina + proceso
+        // 1. Base: maquina + overrides sanitizados de preset local (si aplica) + proceso
         let mut out: Map<String, Value> = Map::new();
         for (k, v) in &machine {
             out.insert(k.clone(), v.clone());
+        }
+        let mut custom_machine_diff_keys: BTreeSet<String> = BTreeSet::new();
+        if let Some((ref preset_name, ref overrides)) = ctx.custom_machine_overrides {
+            let trimmed = preset_name.trim();
+            if !trimmed.is_empty() {
+                for (k, v) in overrides {
+                    if out.get(k) != Some(v) {
+                        custom_machine_diff_keys.insert(k.clone());
+                    }
+                    out.insert(k.clone(), v.clone());
+                }
+                out.insert(
+                    "printer_settings_id".to_string(),
+                    Value::String(trimmed.to_string()),
+                );
+                report_entries.push(ReportEntry {
+                    category: ReportCategory::Mapped,
+                    key: "printer_settings_id".to_string(),
+                    detail: trimmed.to_string(),
+                });
+                if !custom_machine_diff_keys.is_empty() {
+                    report_entries.push(ReportEntry {
+                        category: ReportCategory::Preserved,
+                        key: "slicer_machine_overrides".to_string(),
+                        detail: format!(
+                            "{} override(s) from {}",
+                            custom_machine_diff_keys.len(),
+                            trimmed
+                        ),
+                    });
+                }
+            }
         }
         Self::ensure_relative_e_reset_gcode(&mut out);
 
@@ -697,52 +864,115 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             }
         }
 
-        // 2a. Preservar velocidades y aceleraciones del diseniador respetando los limites de hardware
+        // 2a. Velocidades y aceleraciones segun `options.speed_mode`
         let source_process_diffs = Self::extract_source_process_diffs(source_config);
         let motion_limits = MachineMotionLimits::from_machine(&machine);
+        let mut custom_speed_diffs: usize = 0;
+        let mut clamped_speed_count: usize = 0;
 
-        for (keys, is_accel) in [
-            (DESIGNER_SPEED_KEYS, false),
-            (DESIGNER_ACCELERATION_KEYS, true),
-        ] {
-            for &key in keys {
-                let Some(src_val) = source_config.get(key) else {
-                    continue;
-                };
-                let exists_in_target = process.settings.contains_key(key);
-                if !exists_in_target
-                    && !source_process_diffs.is_empty()
-                    && !source_process_diffs.contains(key)
-                {
-                    continue;
-                }
-                let Some(coerced) = Self::coerce_scalar_for_target(src_val, out.get(key)) else {
-                    continue;
-                };
-                if is_accel && !source_process_diffs.contains(key) {
-                    let src_is_zero = Self::value_as_string(&coerced)
-                        .map(|s| s.trim() == "0")
-                        .unwrap_or(false);
-                    let target_nonzero = process
-                        .settings
-                        .get(key)
-                        .and_then(Self::value_as_string)
-                        .map(|s| s.trim() != "0")
-                        .unwrap_or(false);
-                    if src_is_zero && target_nonzero {
-                        continue;
+        match options.speed_mode {
+            SpeedMode::Designer => {
+                for (keys, is_accel) in [
+                    (DESIGNER_SPEED_KEYS, false),
+                    (DESIGNER_ACCELERATION_KEYS, true),
+                ] {
+                    for &key in keys {
+                        let Some(src_val) = source_config.get(key) else {
+                            continue;
+                        };
+                        let exists_in_target = process.settings.contains_key(key);
+                        if !exists_in_target
+                            && !source_process_diffs.is_empty()
+                            && !source_process_diffs.contains(key)
+                        {
+                            continue;
+                        }
+                        let Some(coerced) = Self::coerce_scalar_for_target(src_val, out.get(key))
+                        else {
+                            continue;
+                        };
+                        if is_accel && !source_process_diffs.contains(key) {
+                            let src_is_zero = Self::value_as_string(&coerced)
+                                .map(|s| s.trim() == "0")
+                                .unwrap_or(false);
+                            let target_nonzero = process
+                                .settings
+                                .get(key)
+                                .and_then(Self::value_as_string)
+                                .map(|s| s.trim() != "0")
+                                .unwrap_or(false);
+                            if src_is_zero && target_nonzero {
+                                continue;
+                            }
+                        }
+                        let clamped =
+                            Self::clamp_motion_value(key, coerced.clone(), &motion_limits);
+                        let was_clamped = clamped != coerced;
+                        if was_clamped {
+                            clamped_speed_count += 1;
+                            report_entries.push(ReportEntry {
+                                category: ReportCategory::Adjusted,
+                                key: key.to_string(),
+                                detail: format!(
+                                    "{} -> {}",
+                                    Self::value_as_string(&coerced).unwrap_or_default(),
+                                    Self::value_as_string(&clamped).unwrap_or_default()
+                                ),
+                            });
+                        }
+                        let base_val = process
+                            .settings
+                            .get(key)
+                            .map(|v| Self::normalize_process_value(key, v.clone()));
+                        if base_val.as_ref() != Some(&clamped) {
+                            process_diffs.insert(key.to_string());
+                            custom_speed_diffs += 1;
+                            if !was_clamped {
+                                report_entries.push(ReportEntry {
+                                    category: ReportCategory::Preserved,
+                                    key: key.to_string(),
+                                    detail: Self::value_as_string(&clamped).unwrap_or_default(),
+                                });
+                            }
+                        }
+                        out.insert(key.to_string(), clamped);
+                        preserved_count += 1;
                     }
                 }
-                let clamped = Self::clamp_motion_value(key, coerced, &motion_limits);
-                let base_val = process
-                    .settings
-                    .get(key)
-                    .map(|v| Self::normalize_process_value(key, v.clone()));
-                if base_val.as_ref() != Some(&clamped) {
-                    process_diffs.insert(key.to_string());
+
+                if custom_speed_diffs > 0 {
+                    let mut params = HashMap::new();
+                    params.insert("count".to_string(), custom_speed_diffs.to_string());
+                    params.insert("clamped".to_string(), clamped_speed_count.to_string());
+                    warnings.push(ConversionWarning {
+                        level: WarningLevel::Info,
+                        code: "DESIGNER_SPEEDS_APPLIED".to_string(),
+                        message: format!(
+                            "Applied {custom_speed_diffs} custom speed/acceleration setting(s) from the .3mf ({clamped_speed_count} clamped to printer limits)."
+                        ),
+                        params: Some(params),
+                    });
                 }
-                out.insert(key.to_string(), clamped);
-                preserved_count += 1;
+            }
+            SpeedMode::PrinterProfile => {
+                let ignored = Self::count_custom_speed_overrides(source_config, &process.settings);
+                if ignored > 0 {
+                    let mut params = HashMap::new();
+                    params.insert("count".to_string(), ignored.to_string());
+                    warnings.push(ConversionWarning {
+                        level: WarningLevel::Warning,
+                        code: "PRINTER_SPEEDS_OVERRIDED_DESIGNER".to_string(),
+                        message: format!(
+                            "Using official printer speeds; {ignored} custom speed/acceleration setting(s) from the .3mf were ignored."
+                        ),
+                        params: Some(params),
+                    });
+                    report_entries.push(ReportEntry {
+                        category: ReportCategory::Discarded,
+                        key: "designer_speeds".to_string(),
+                        detail: format!("{ignored} setting(s) replaced by printer profile"),
+                    });
+                }
             }
         }
 
@@ -789,6 +1019,112 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             }
         }
 
+        // Remapear referencias de filamento en proceso si hubo recorte o fusion
+        if !ctx.extruder_remap.is_empty() {
+            for fkey in [
+                "wall_filament",
+                "sparse_infill_filament",
+                "solid_infill_filament",
+                "support_filament",
+                "support_interface_filament",
+            ] {
+                if let Some(val_str) = out.get(fkey).and_then(Self::value_as_string) {
+                    if let Ok(orig_idx) = val_str.trim().parse::<usize>() {
+                        if orig_idx >= 1 {
+                            if let Some(&mapped) = ctx.extruder_remap.get(&orig_idx) {
+                                if mapped != orig_idx {
+                                    out.insert(
+                                        fkey.to_string(),
+                                        Value::String(mapped.to_string()),
+                                    );
+                                    process_diffs.insert(fkey.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Ajuste inteligente 1: apagar torre de purga si solo queda 1 color activo
+        let mut prime_tower_disabled = false;
+        if active_count <= 1 {
+            let currently_enabled = out
+                .get("enable_prime_tower")
+                .and_then(Self::value_as_string)
+                .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if currently_enabled {
+                out.insert("enable_prime_tower".to_string(), Value::String("0".to_string()));
+                process_diffs.insert("enable_prime_tower".to_string());
+                prime_tower_disabled = true;
+                warnings.push(ConversionWarning {
+                    level: WarningLevel::Info,
+                    code: "PRIME_TOWER_DISABLED_SINGLE_COLOR".to_string(),
+                    message: "Disabled prime tower because only 1 filament color is active."
+                        .to_string(),
+                    params: None,
+                });
+                report_entries.push(ReportEntry {
+                    category: ReportCategory::Adjusted,
+                    key: "enable_prime_tower".to_string(),
+                    detail: "1 -> 0 (single active color)".to_string(),
+                });
+            }
+        }
+
+        // Ajuste inteligente 2: activar soportes si hay enforcers pintados (respetando override manual)
+        let user_disabled_support = options
+            .designer_overrides
+            .as_ref()
+            .and_then(|o| o.enable_support)
+            == Some(false);
+        let mut painted_supports_enabled = false;
+        if ctx.has_painted_supports && !user_disabled_support {
+            let currently_enabled = out
+                .get("enable_support")
+                .and_then(Self::value_as_string)
+                .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if !currently_enabled {
+                out.insert("enable_support".to_string(), Value::String("1".to_string()));
+                process_diffs.insert("enable_support".to_string());
+                painted_supports_enabled = true;
+                warnings.push(ConversionWarning {
+                    level: WarningLevel::Info,
+                    code: "PAINTED_SUPPORTS_ENABLED".to_string(),
+                    message: "Enabled supports automatically because painted support enforcers were detected."
+                        .to_string(),
+                    params: None,
+                });
+                report_entries.push(ReportEntry {
+                    category: ReportCategory::Adjusted,
+                    key: "enable_support".to_string(),
+                    detail: "0 -> 1 (painted support enforcers detected)".to_string(),
+                });
+            }
+        }
+
+        // Registrar resumen de ajustes de proceso preservados clave
+        for summary_key in [
+            "layer_height",
+            "wall_loops",
+            "sparse_infill_density",
+            "sparse_infill_pattern",
+            "enable_support",
+            "brim_type",
+        ] {
+            if let Some(val_str) = out.get(summary_key).and_then(Self::value_as_string) {
+                if source_config.contains_key(summary_key) {
+                    report_entries.push(ReportEntry {
+                        category: ReportCategory::Preserved,
+                        key: summary_key.to_string(),
+                        detail: val_str,
+                    });
+                }
+            }
+        }
+
         // 3. Construir claves por-filamento de longitud `slot_count`
         for key in &filament_key_set {
             let mut arr: Vec<Value> = Vec::with_capacity(slot_count);
@@ -803,7 +1139,7 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             out.insert(key.clone(), Value::Array(arr));
         }
 
-        // Preservar temperaturas personalizadas del diseniador en slots originales (0..original_count)
+        // Preservar temperaturas personalizadas del diseniador en slots activos desde su indice original
         let mut filament_diffs: Vec<BTreeSet<String>> = vec![BTreeSet::new(); slot_count];
         for &tkey in DESIGNER_FILAMENT_TEMP_KEYS {
             let src_vals = Self::extract_string_list(source_config, tkey);
@@ -811,13 +1147,16 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
                 continue;
             }
             if let Some(Value::Array(target_arr)) = out.get_mut(tkey) {
-                for idx in 0..original_count.min(target_arr.len()) {
+                for idx in 0..slot_count.min(target_arr.len()) {
                     if material_overridden_slots.get(idx).copied().unwrap_or(false) {
                         continue;
                     }
-                    if let Some(src_temp) = src_vals.get(idx) {
+                    let Some(orig_slot) = slot_source_indices.get(idx).copied().flatten() else {
+                        continue;
+                    };
+                    if let Some(src_temp) = src_vals.get(orig_slot.saturating_sub(1)) {
                         if let Ok(num) = src_temp.trim().parse::<f64>() {
-                            if num >= 0.0 && num <= 350.0 {
+                            if (0.0..=350.0).contains(&num) {
                                 let new_val = Value::String(src_temp.clone());
                                 if target_arr[idx] != new_val {
                                     target_arr[idx] = new_val;
@@ -829,6 +1168,61 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
                     }
                 }
             }
+        }
+
+        // Ajuste inteligente 3: limitar temperaturas al rango fisico de la impresora destino
+        let mut clamped_temperatures: usize = 0;
+        for &tkey in DESIGNER_FILAMENT_TEMP_KEYS {
+            let is_nozzle = tkey.starts_with("nozzle_temperature");
+            let max_allowed = if is_nozzle {
+                printer_spec.max_nozzle_temp as f64
+            } else {
+                printer_spec.max_bed_temp as f64
+            };
+            if let Some(Value::Array(target_arr)) = out.get_mut(tkey) {
+                for (idx, item) in target_arr.iter_mut().enumerate() {
+                    if let Some(raw_str) = Self::value_as_string(item) {
+                        if let Ok(num) = raw_str.trim().parse::<f64>() {
+                            if num > max_allowed {
+                                let clamped_str = Self::format_numeric_setting(max_allowed);
+                                *item = Value::String(clamped_str.clone());
+                                if idx < filament_diffs.len() {
+                                    filament_diffs[idx].insert(tkey.to_string());
+                                }
+                                clamped_temperatures += 1;
+                                report_entries.push(ReportEntry {
+                                    category: ReportCategory::Adjusted,
+                                    key: format!("{tkey}[{}]", idx + 1),
+                                    detail: format!(
+                                        "{raw_str} °C -> {clamped_str} °C (max {} °C)",
+                                        max_allowed as u32
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if clamped_temperatures > 0 {
+            let mut params = HashMap::new();
+            params.insert("printer".to_string(), printer_spec.name.clone());
+            params.insert(
+                "maxNozzle".to_string(),
+                printer_spec.max_nozzle_temp.to_string(),
+            );
+            params.insert("maxBed".to_string(), printer_spec.max_bed_temp.to_string());
+            params.insert("count".to_string(), clamped_temperatures.to_string());
+            warnings.push(ConversionWarning {
+                level: WarningLevel::Warning,
+                code: "TEMPERATURE_CLAMPED".to_string(),
+                message: format!(
+                    "Clamped {clamped_temperatures} temperature setting(s) to {} limits (max nozzle {} °C, max bed {} °C).",
+                    printer_spec.name, printer_spec.max_nozzle_temp, printer_spec.max_bed_temp
+                ),
+                params: Some(params),
+            });
         }
 
         // Claves obligatorias de mapeo multicolor y flush volumes
@@ -889,11 +1283,21 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
         let mut new_matrix = Vec::with_capacity(slot_count * slot_count);
         for r in 0..slot_count {
             for c in 0..slot_count {
-                let val = if r < original_count
-                    && c < original_count
-                    && orig_matrix.len() >= original_count * original_count
-                {
-                    orig_matrix[r * original_count + c].clone()
+                let src_r = slot_source_indices.get(r).copied().flatten();
+                let src_c = slot_source_indices.get(c).copied().flatten();
+                let val = if let (Some(sr), Some(sc)) = (src_r, src_c) {
+                    let ri = sr.saturating_sub(1);
+                    let ci = sc.saturating_sub(1);
+                    if ri < original_count
+                        && ci < original_count
+                        && orig_matrix.len() >= original_count * original_count
+                    {
+                        orig_matrix[ri * original_count + ci].clone()
+                    } else if r == c {
+                        "0".to_string()
+                    } else {
+                        "623".to_string()
+                    }
                 } else if r == c {
                     "0".to_string()
                 } else {
@@ -934,11 +1338,16 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
 
         Self::sanitize_project_schema(&mut out);
 
-        let machine_diffs: BTreeSet<String> = ORCA_MACHINE_OVERRIDE_KEYS
+        let mut machine_diffs: BTreeSet<String> = ORCA_MACHINE_OVERRIDE_KEYS
             .iter()
             .filter(|k| out.contains_key(**k))
             .map(|k| (*k).to_string())
             .collect();
+        for k in custom_machine_diff_keys {
+            if out.contains_key(&k) {
+                machine_diffs.insert(k);
+            }
+        }
 
         let mut diff_entries = Vec::with_capacity(slot_count + 2);
         diff_entries.push(Value::String(
@@ -961,6 +1370,73 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
 
+        for stripped in &ctx.stripped_entries {
+            report_entries.push(ReportEntry {
+                category: ReportCategory::Discarded,
+                key: "metadata".to_string(),
+                detail: stripped.clone(),
+            });
+        }
+
+        // Construir hoja de carga visual T0..T3 (o Swap)
+        let bed_temp_key = match options.bed_type {
+            BedType::TexturedPei => "textured_plate_temp",
+            BedType::SmoothPei => "hot_plate_temp",
+            BedType::CoolPlate => "cool_plate_temp",
+        };
+        let out_nozzle_temps = Self::extract_string_list(&out, "nozzle_temperature");
+        let out_bed_temps = Self::extract_string_list(&out, bed_temp_key);
+
+        let mut load_sheet: Vec<LoadSheetEntry> = Vec::with_capacity(slot_count);
+        for idx in 0..slot_count {
+            let head_label = if printer_spec.supports_multi_color_hardware {
+                if idx < 4 {
+                    format!("T{idx}")
+                } else {
+                    format!("T{idx} (Swap)")
+                }
+            } else if idx == 0 {
+                "T0".to_string()
+            } else {
+                format!("T{idx} (Swap)")
+            };
+            let merged_from_slots = ctx
+                .merged_sources
+                .get(&(idx + 1))
+                .map(|list| {
+                    list.iter()
+                        .map(|(orig_i, hex)| MergedSourceColor {
+                            original_index: *orig_i,
+                            color: hex.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            load_sheet.push(LoadSheetEntry {
+                head_label,
+                slot_index: idx + 1,
+                color: final_colors[idx].clone(),
+                material: resolved_filaments[idx].material_type.clone(),
+                mapped_profile: resolved_filaments[idx].id.clone(),
+                nozzle_temp: out_nozzle_temps.get(idx).cloned().unwrap_or_default(),
+                bed_temp: out_bed_temps.get(idx).cloned().unwrap_or_default(),
+                is_used: idx < active_count,
+                merged_from_slots,
+            });
+        }
+
+        let report = ConversionReport {
+            load_sheet,
+            entries: report_entries,
+            trimmed_unused_filaments: ctx.trimmed_unused_count,
+            merged_color_count,
+            prime_tower_disabled,
+            painted_supports_enabled,
+            clamped_temperatures,
+            speed_mode: options.speed_mode,
+        };
+
         Ok(TransformedSettings {
             config: out,
             applied_process_profile: process.id,
@@ -968,6 +1444,7 @@ impl<R: ProfileRepository> SettingsTransformer for Creator5SettingsTransformer<R
             preserved_settings_count: preserved_count,
             enable_support,
             warnings,
+            report,
         })
     }
 }

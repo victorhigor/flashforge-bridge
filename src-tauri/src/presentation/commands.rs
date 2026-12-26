@@ -179,3 +179,22 @@ pub fn read_validated_locale_file(path: &Path) -> Result<String, ConverterError>
 pub fn read_locale_file(path: String) -> Result<String, ConverterError> {
     read_validated_locale_file(Path::new(&path))
 }
+
+#[tauri::command]
+pub fn get_linux_package_installer_kind() -> Option<String> {
+    crate::infrastructure::linux_updater::detect_linux_package_kind()
+        .map(|k| k.as_str().to_string())
+}
+
+#[tauri::command]
+pub async fn install_linux_package_update(
+    app: tauri::AppHandle,
+    on_event: tauri::ipc::Channel<crate::infrastructure::linux_updater::LinuxDownloadEvent>,
+) -> Result<crate::infrastructure::linux_updater::LinuxInstallOutcome, String> {
+    crate::infrastructure::linux_updater::install_verified_linux_package(&app, on_event).await
+}
+
+#[tauri::command]
+pub fn detect_installed_slicer_presets() -> crate::domain::models::DetectedSlicersInfo {
+    crate::infrastructure::slicer_presets::detect_installed_slicers()
+}

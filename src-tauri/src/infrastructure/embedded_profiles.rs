@@ -162,6 +162,13 @@ impl EmbeddedProfileRepository {
             }
             supported_materials.extend(mat_set);
 
+            let (max_nozzle_temp, max_bed_temp) = match manifest.printer_id.as_str() {
+                "creator5" | "creator5_pro" => (320, 110),
+                "ad5x" => (300, 110),
+                "ad5m" | "ad5m_pro" => (280, 110),
+                _ => (300, 110),
+            };
+
             let spec = PrinterProfileSpec {
                 id: manifest.printer_id.clone(),
                 name: manifest.printer_name,
@@ -178,6 +185,8 @@ impl EmbeddedProfileRepository {
                 plate_spacing_mm: manifest.plate_spacing_mm,
                 nozzles: manifest.nozzles,
                 supported_materials,
+                max_nozzle_temp,
+                max_bed_temp,
             };
 
             bundles.insert(

@@ -16,6 +16,7 @@ import type {
   CameraPreset,
   ConversionOptions,
   DesignerOverrides,
+  DetectedSlicersInfo,
   FilamentOverride,
   FilamentOverridePayload,
   InspectResult,
@@ -54,10 +55,52 @@ function buildItemConversionOptions(
     designerOverrides: hasOverrides ? item.designerOverrides : undefined,
     filamentOverrides:
       filamentOverrides.length > 0 ? filamentOverrides : undefined,
+    speedMode: baseOptions.speedMode ?? "designer",
+    colorReduction: item.fitToFourColors
+      ? {
+          enabled: true,
+          targetSlots: 4,
+          manualRemap: item.colorReductionMap,
+        }
+      : undefined,
+    customPrinterPresetName: baseOptions.customPrinterPresetName,
+    customPrinterPresetSlicer: baseOptions.customPrinterPresetSlicer,
   };
 }
 
 const STORAGE_PRINTER_KEY = "ffbridge_printer_id";
+const STORAGE_SLICER_PRESETS_KEY = "ffbridge_slicer_presets_v1";
+
+type SavedSlicerPresetMap = Record<string, { name: string; slicer?: string }>;
+
+function loadSavedSlicerPresets(): SavedSlicerPresetMap {
+  try {
+    const raw = localStorage.getItem(STORAGE_SLICER_PRESETS_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as SavedSlicerPresetMap;
+  } catch {
+    return {};
+  }
+}
+
+function saveSlicerPresetChoice(
+  printerId: string,
+  nozzle: string,
+  choice: { name: string; slicer?: string } | null
+) {
+  try {
+    const map = loadSavedSlicerPresets();
+    const key = `${printerId}:${nozzle}`;
+    if (choice && choice.name.trim()) {
+      map[key] = choice;
+    } else {
+      delete map[key];
+    }
+    localStorage.setItem(STORAGE_SLICER_PRESETS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignorar si almacenamiento esta bloqueado
+  }
+}
 
 function getInitialPrinterId(): string {
   try {
@@ -79,11 +122,14 @@ const DEFAULT_OPTIONS: ConversionOptions = {
   filamentBrand: "generic",
   recenterIfDifferentBed: true,
   outputDir: null,
+  speedMode: "designer",
 };
 
 export const HomePage: React.FC = () => {
   const { t, importLocaleJson } = useI18n();
   const [catalog, setCatalog] = useState<PrinterProfileInfo | null>(null);
+  const [slicerInfo, setSlicerInfo] = useState<DetectedSlicersInfo | null>(null);
+  const [refreshingSlicers, setRefreshingSlicers] = useState(false);
   const [initializingCatalog, setInitializingCatalog] = useState(true);
   const [options, setOptions] = useState<ConversionOptions>(DEFAULT_OPTIONS);
   const [items, setItems] = useState<QueueItem[]>([]);
@@ -102,6 +148,7 @@ export const HomePage: React.FC = () => {
   const [autoRotate, setAutoRotate] = useState(false);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
   const [appVersion, setAppVersion] = useState("0.4.0");
 
   const meshCacheRef = useRef<Map<string, PlateMeshPayload>>(new Map());
@@ -124,6 +171,53 @@ export const HomePage: React.FC = () => {
     },
     [catalog]
   );
+
+  const applySavedPresetFor = useCallback(
+    (
+      info: DetectedSlicersInfo | null,
+      printerId: string,
+      nozzle: string
+    ): { name?: string; slicer?: string } => {
+      if (!info || info.presets.length === 0) return {};
+      const saved = loadSavedSlicerPresets()[`${printerId}:${nozzle}`];
+      if (!saved) return {};
+      const found = info.presets.find(
+        (p) =>
+          p.name === saved.name &&
+          (!saved.slicer || p.slicer === saved.slicer)
+      );
+      return found ? { name: found.name, slicer: found.slicer } : {};
+    },
+    []
+  );
+
+  const handleRefreshSlicerPresets = useCallback(async () => {
+    setRefreshingSlicers(true);
+    try {
+      const detected = await tauriClient.detectInstalledSlicerPresets();
+      setSlicerInfo(detected);
+      const saved = applySavedPresetFor(
+        detected,
+        optionsRef.current.targetPrinterId,
+        optionsRef.current.nozzleDiameter
+      );
+      if (saved.name && !optionsRef.current.customPrinterPresetName) {
+        setOptions((prev) => ({
+          ...prev,
+          customPrinterPresetName: saved.name,
+          customPrinterPresetSlicer: saved.slicer,
+        }));
+      }
+    } catch {
+      // No bloquear la app si no se pueden leer rutas de slicer
+    } finally {
+      setRefreshingSlicers(false);
+    }
+  }, [applySavedPresetFor]);
+
+  useEffect(() => {
+    void handleRefreshSlicerPresets();
+  }, [handleRefreshSlicerPresets]);
 
   useEffect(() => {
     getVersion()
@@ -220,7 +314,7 @@ export const HomePage: React.FC = () => {
     });
 
     try {
-      await installUpdate(update, (info) => {
+      const outcome = await installUpdate(update, (info) => {
         setUpdateState({
           status: info.phase,
           version: update.version,
@@ -229,6 +323,14 @@ export const HomePage: React.FC = () => {
           progressPercent: info.progressPercent,
         });
       });
+      if (outcome === "cancelled") {
+        setUpdateState({
+          status: "available",
+          version: update.version,
+          notes: update.body ?? undefined,
+          dismissed: false,
+        });
+      }
     } catch (err) {
       setUpdateState({
         status: "error",
@@ -302,6 +404,8 @@ export const HomePage: React.FC = () => {
               plateExportMode: existing?.plateExportMode ?? "single_file",
               designerOverrides: existing?.designerOverrides ?? {},
               filamentOverrides: existing?.filamentOverrides ?? {},
+              fitToFourColors: existing?.fitToFourColors ?? false,
+              colorReductionMap: existing?.colorReductionMap ?? {},
             });
           }
           return Array.from(map.values());
@@ -450,6 +554,33 @@ export const HomePage: React.FC = () => {
           ? "0.4"
           : (targetSpec.nozzles[0] ?? "0.4");
       }
+    }
+
+    if (
+      patch.customPrinterPresetName !== undefined ||
+      "customPrinterPresetName" in patch
+    ) {
+      saveSlicerPresetChoice(
+        next.targetPrinterId,
+        next.nozzleDiameter,
+        next.customPrinterPresetName
+          ? {
+              name: next.customPrinterPresetName,
+              slicer: next.customPrinterPresetSlicer,
+            }
+          : null
+      );
+    } else if (
+      patch.targetPrinterId !== undefined ||
+      patch.nozzleDiameter !== undefined
+    ) {
+      const restored = applySavedPresetFor(
+        slicerInfo,
+        next.targetPrinterId,
+        next.nozzleDiameter
+      );
+      next.customPrinterPresetName = restored.name;
+      next.customPrinterPresetSlicer = restored.slicer;
     }
 
     setOptions(next);
@@ -740,14 +871,83 @@ export const HomePage: React.FC = () => {
     );
   };
 
+  const handleToggleFitToFourColors = (enabled: boolean) => {
+    if (!selectedItem) return;
+    const targetId = selectedItem.id;
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === targetId
+          ? {
+              ...it,
+              status: "pending",
+              result: undefined,
+              fitToFourColors: enabled,
+              colorReductionMap: enabled ? it.colorReductionMap : {},
+            }
+          : it
+      )
+    );
+  };
+
+  const handleChangeColorReductionTarget = (
+    origSlot: number,
+    targetHead: number
+  ) => {
+    if (!selectedItem) return;
+    const targetId = selectedItem.id;
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === targetId
+          ? {
+              ...it,
+              status: "pending",
+              result: undefined,
+              colorReductionMap: {
+                ...it.colorReductionMap,
+                [origSlot]: targetHead,
+              },
+            }
+          : it
+      )
+    );
+  };
+
   const activeFilamentColorOverrides = useMemo(() => {
     const map: Record<number, string> = {};
     if (!selectedItem) return map;
+
     for (const [key, ov] of Object.entries(selectedItem.filamentOverrides)) {
       if (ov.color) {
         map[Number(key)] = ov.color;
       }
     }
+
+    if (selectedItem.fitToFourColors && selectedItem.inspect.filaments.length > 4) {
+      const suggested = selectedItem.inspect.suggestedFourColorMap ?? {};
+      const repColorByHead: Record<number, string> = {};
+      for (let h = 1; h <= 4; h++) {
+        let bestWeight = -1;
+        let bestColor: string | null = null;
+        for (const f of selectedItem.inspect.filaments) {
+          if (suggested[f.index] === h && f.usageWeight > bestWeight) {
+            bestWeight = f.usageWeight;
+            bestColor =
+              selectedItem.filamentOverrides[f.index]?.color ?? f.color;
+          }
+        }
+        if (bestColor) {
+          repColorByHead[h] = bestColor;
+        }
+      }
+      for (const f of selectedItem.inspect.filaments) {
+        const targetHead =
+          selectedItem.colorReductionMap[f.index] ?? suggested[f.index];
+        if (targetHead && repColorByHead[targetHead]) {
+          map[f.index] = repColorByHead[targetHead];
+        }
+      }
+    }
+
     return map;
   }, [selectedItem]);
 
@@ -783,12 +983,16 @@ export const HomePage: React.FC = () => {
       globalError={globalError}
       statusBanner={statusBanner}
       catalog={catalog}
+      slicerInfo={slicerInfo}
+      refreshingSlicers={refreshingSlicers}
       options={options}
+      onRefreshSlicerPresets={() => void handleRefreshSlicerPresets()}
       cameraPreset={cameraPreset}
       autoRotate={autoRotate}
       updateState={updateState}
       appVersion={appVersion}
       aboutOpen={aboutOpen}
+      reportModalOpen={reportModalOpen}
       onAddFiles={handleAddFiles}
       onPickOutputDir={handlePickOutputDir}
       onClearOutputDir={() => setOptions((prev) => ({ ...prev, outputDir: null }))}
@@ -806,6 +1010,8 @@ export const HomePage: React.FC = () => {
       onOpenReleasesPage={() => void openReleasesPage()}
       onOpenAbout={() => setAboutOpen(true)}
       onCloseAbout={() => setAboutOpen(false)}
+      onOpenReport={() => setReportModalOpen(true)}
+      onCloseReport={() => setReportModalOpen(false)}
       onOpenExternalUrl={(url) => void openExternalUrl(url)}
       onSelectQueueItem={handleSelectQueueItem}
       onRemoveQueueItem={handleRemoveQueueItem}
@@ -819,6 +1025,8 @@ export const HomePage: React.FC = () => {
       onResetItemOverrides={handleResetItemOverrides}
       onChangeFilamentOverride={handleChangeFilamentOverride}
       onResetFilamentOverrides={handleResetFilamentOverrides}
+      onToggleFitToFourColors={handleToggleFitToFourColors}
+      onChangeColorReductionTarget={handleChangeColorReductionTarget}
       filamentColorOverrides={activeFilamentColorOverrides}
       onConvertCurrent={handleConvertCurrent}
       onConvertAll={handleConvertAll}

@@ -10,6 +10,7 @@ interface SelectControlProps {
   options: SelectOption[];
   onChange: (value: string) => void;
   ariaLabel?: string;
+  title?: string;
   className?: string;
 }
 
@@ -18,14 +19,16 @@ export const SelectControl: React.FC<SelectControlProps> = ({
   options,
   onChange,
   ariaLabel,
+  title,
   className = "",
 }) => {
   return (
     <select
       aria-label={ariaLabel}
+      title={title}
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className={`rounded-md border border-[#252a36] bg-[#111319] px-2.5 py-1 text-xs font-medium text-[#f1f5f9] transition-colors hover:border-[#3b82f6]/60 focus:border-[#38bdf8] focus:outline-none ${className}`}
+      className={`min-w-0 max-w-full truncate rounded-md border border-[#252a36] bg-[#111319] px-2.5 py-1 text-xs font-medium text-[#f1f5f9] transition-colors hover:border-[#3b82f6]/60 focus:border-[#38bdf8] focus:outline-none ${className}`}
     >
       {options.map((opt) => (
         <option key={opt.value} value={opt.value} className="bg-[#111319]">

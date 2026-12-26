@@ -3,6 +3,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   ConversionOptions,
   ConversionResult,
+  DetectedSlicersInfo,
   InspectResult,
   MeshPartData,
   PlateDimensions,
@@ -161,5 +162,9 @@ export const tauriClient = {
 
   async readLocaleFile(path: string): Promise<string> {
     return invoke<string>("read_locale_file", { path });
+  },
+
+  async detectInstalledSlicerPresets(): Promise<DetectedSlicersInfo> {
+    return invoke<DetectedSlicersInfo>("detect_installed_slicer_presets");
   },
 };

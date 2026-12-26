@@ -380,3 +380,173 @@ pub fn split_triangle_by_z_bands(
 
     result
 }
+
+/// Acumula en `counts` el numero de hojas por extrusor (base 1) presentes en `paint_color`.
+pub fn collect_paint_color_usage(
+    hex: &str,
+    default_extruder: usize,
+    counts: &mut std::collections::HashMap<usize, u64>,
+) {
+    fn walk(
+        cursor: &mut ReverseHexCursor<'_>,
+        default_extruder: usize,
+        counts: &mut std::collections::HashMap<usize, u64>,
+    ) {
+        let Some(code) = cursor.next_nibble() else {
+            let ext = default_extruder.max(1);
+            *counts.entry(ext).or_insert(0) += 1;
+            return;
+        };
+        let split_sides = code & 0b0011;
+        let upper = (code >> 2) & 0b0011;
+        if split_sides == 0 {
+            let ext = match upper {
+                0 => default_extruder,
+                1 => 1,
+                2 => 2,
+                _ => cursor
+                    .next_nibble()
+                    .map(|e| 3 + e as usize)
+                    .unwrap_or(default_extruder),
+            }
+            .max(1);
+            *counts.entry(ext).or_insert(0) += 1;
+            return;
+        }
+        let child_count = (split_sides as usize) + 1;
+        for _ in 0..child_count {
+            walk(cursor, default_extruder, counts);
+        }
+    }
+
+    if hex.trim().is_empty() {
+        *counts.entry(default_extruder.max(1)).or_insert(0) += 1;
+        return;
+    }
+    let mut cursor = ReverseHexCursor::new(hex);
+    walk(&mut cursor, default_extruder, counts);
+}
+
+/// Detecta si el atributo `paint_supports` contiene al menos una hoja de enforcer (`upper == 1`).
+/// Las hojas con `upper == 2` son blockers y no deben activar soportes automaticos.
+pub fn has_paint_support_enforcer(hex: &str) -> bool {
+    fn walk(cursor: &mut ReverseHexCursor<'_>) -> bool {
+        let Some(code) = cursor.next_nibble() else {
+            return false;
+        };
+        let split_sides = code & 0b0011;
+        let upper = (code >> 2) & 0b0011;
+        if split_sides == 0 {
+            if upper == 3 {
+                let _ = cursor.next_nibble();
+            }
+            return upper == 1;
+        }
+        let child_count = (split_sides as usize) + 1;
+        let mut found = false;
+        for _ in 0..child_count {
+            if walk(cursor) {
+                found = true;
+            }
+        }
+        found
+    }
+
+    if hex.trim().is_empty() {
+        return false;
+    }
+    let mut cursor = ReverseHexCursor::new(hex);
+    walk(&mut cursor)
+}
+
+enum PaintNode {
+    /// `0` = heredar default, `>= 1` = extrusor explicito (base 1).
+    Leaf(usize),
+    Split {
+        code: u8,
+        children: Vec<PaintNode>,
+    },
+}
+
+fn parse_paint_node(cursor: &mut ReverseHexCursor<'_>) -> Option<PaintNode> {
+    let code = cursor.next_nibble()?;
+    let split_sides = code & 0b0011;
+    let upper = (code >> 2) & 0b0011;
+    if split_sides == 0 {
+        let raw_ext = match upper {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 3 + cursor.next_nibble().unwrap_or(0) as usize,
+        };
+        return Some(PaintNode::Leaf(raw_ext));
+    }
+    let child_count = (split_sides as usize) + 1;
+    let mut children = Vec::with_capacity(child_count);
+    for _ in 0..child_count {
+        if let Some(child) = parse_paint_node(cursor) {
+            children.push(child);
+        } else {
+            children.push(PaintNode::Leaf(0));
+        }
+    }
+    Some(PaintNode::Split { code, children })
+}
+
+fn encode_paint_node(
+    node: &PaintNode,
+    remap: &std::collections::HashMap<usize, usize>,
+    nibbles: &mut Vec<u8>,
+) {
+    match node {
+        PaintNode::Leaf(raw_ext) => {
+            let mapped = if *raw_ext == 0 {
+                0
+            } else {
+                remap.get(raw_ext).copied().unwrap_or(*raw_ext)
+            };
+            match mapped {
+                0 => nibbles.push(0x0),
+                1 => nibbles.push(0x4),
+                2 => nibbles.push(0x8),
+                3..=18 => {
+                    nibbles.push(0xC);
+                    nibbles.push((mapped - 3) as u8);
+                }
+                _ => {
+                    // Fallback seguro para indices fuera de rango de 1 nibble (no ocurre con T0..T15)
+                    nibbles.push(0x4);
+                }
+            }
+        }
+        PaintNode::Split { code, children } => {
+            nibbles.push(*code);
+            for child in children {
+                encode_paint_node(child, remap, nibbles);
+            }
+        }
+    }
+}
+
+/// Remapea todos los extrusores explicitos dentro de una cadena `paint_color`
+/// preservando exactamente la estructura del arbol de subdivision reverse-nibble.
+pub fn remap_paint_color_hex(
+    hex: &str,
+    remap: &std::collections::HashMap<usize, usize>,
+) -> String {
+    if hex.trim().is_empty() || remap.is_empty() {
+        return hex.to_string();
+    }
+    let mut cursor = ReverseHexCursor::new(hex);
+    let Some(root) = parse_paint_node(&mut cursor) else {
+        return hex.to_string();
+    };
+    let mut nibbles = Vec::with_capacity(hex.len());
+    encode_paint_node(&root, remap, &mut nibbles);
+    nibbles.reverse();
+    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+    nibbles
+        .into_iter()
+        .map(|n| HEX_DIGITS[(n & 0x0F) as usize] as char)
+        .collect()
+}

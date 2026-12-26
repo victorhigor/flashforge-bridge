@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_json::{Map, Value};
 
 use crate::domain::errors::ConverterError;
 use crate::domain::models::{
-    BedBounds, ConversionOptions, ConversionWarning, FilamentBrand, PlateInfo, PlateMeshPayload,
-    PrinterProfileInfo, PrinterProfileSpec, ResolvedFilamentProfile, ResolvedProcessProfile,
+    BedBounds, ConversionOptions, ConversionReport, ConversionWarning, FilamentBrand, PlateInfo,
+    PlateMeshPayload, PrinterProfileInfo, PrinterProfileSpec, ResolvedFilamentProfile,
+    ResolvedProcessProfile,
 };
 
 /// Repositorio abstracto de perfiles de impresoras, procesos y filamentos.
@@ -56,6 +57,22 @@ pub trait ThreeMfArchiveStore: Send + Sync {
     ) -> Result<(), ConverterError>;
 }
 
+/// Contexto adicional calculado al escanear el archivo .3mf antes de transformar los ajustes.
+#[derive(Debug, Clone, Default)]
+pub struct ConversionContext {
+    /// Slots originales (base 1) que permanecen activos tras recorte y/o reduccion de colores.
+    pub active_source_slots: Option<Vec<usize>>,
+    /// Mapa de extrusor original (base 1) -> extrusor final (base 1).
+    pub extruder_remap: HashMap<usize, usize>,
+    /// Mapa de slot final (base 1) -> lista de `(orig_slot_1based, hex_color)` fusionados.
+    pub merged_sources: HashMap<usize, Vec<(usize, String)>>,
+    pub trimmed_unused_count: usize,
+    pub has_painted_supports: bool,
+    pub stripped_entries: Vec<String>,
+    /// Preset personalizado del slicer: `(nombre_exacto_preset, overrides_sanitizados)`.
+    pub custom_machine_overrides: Option<(String, Map<String, Value>)>,
+}
+
 /// Resultado de transformar `Metadata/project_settings.config`.
 #[derive(Debug, Clone)]
 pub struct TransformedSettings {
@@ -65,6 +82,7 @@ pub struct TransformedSettings {
     pub preserved_settings_count: usize,
     pub enable_support: bool,
     pub warnings: Vec<ConversionWarning>,
+    pub report: ConversionReport,
 }
 
 /// Transformador de configuracion JSON del proyecto.
@@ -74,6 +92,15 @@ pub trait SettingsTransformer: Send + Sync {
         source_config: &Map<String, Value>,
         options: &ConversionOptions,
     ) -> Result<TransformedSettings, ConverterError>;
+
+    fn transform_project_settings_with_context(
+        &self,
+        source_config: &Map<String, Value>,
+        options: &ConversionOptions,
+        _ctx: &ConversionContext,
+    ) -> Result<TransformedSettings, ConverterError> {
+        self.transform_project_settings(source_config, options)
+    }
 }
 
 /// Transformador de archivos XML del proyecto (`3dmodel.model` y `model_settings.config`).

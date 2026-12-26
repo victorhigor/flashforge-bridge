@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::application::color_quantizer::compute_color_reduction;
 use crate::application::settings_converter::Creator5SettingsTransformer;
 use crate::domain::errors::ConverterError;
 use crate::domain::models::{
@@ -89,6 +90,17 @@ where
             "textured_plate_temp",
         );
 
+        let usage_scan = QuickXmlPlateExtractor::scan_archive_usage_and_supports(
+            self.archive_store.as_ref(),
+            file_path,
+            &cached.parsed_model_meta,
+            cached.model_settings.as_ref(),
+            cached.model_xml_bytes.as_deref(),
+            cached.custom_gcode_bytes(),
+            None,
+            None,
+        );
+
         let count = src_colors
             .len()
             .max(src_types.len())
@@ -97,6 +109,7 @@ where
 
         let mut filaments = Vec::with_capacity(count);
         for idx in 0..count {
+            let slot_1based = idx + 1;
             let color = src_colors
                 .get(idx)
                 .filter(|c| !c.trim().is_empty())
@@ -118,17 +131,34 @@ where
                 &material,
                 &source_profile,
             )?;
+            let usage_weight = usage_scan
+                .extruder_weights
+                .get(&slot_1based)
+                .copied()
+                .unwrap_or(0);
 
             filaments.push(FilamentInfo {
-                index: idx + 1,
+                index: slot_1based,
                 color,
                 material,
                 source_profile,
                 mapped_profile: mapped.id,
                 nozzle_temp: src_nozzle_temps.get(idx).cloned(),
                 bed_temp: src_bed_temps.get(idx).cloned(),
+                used_in_model: usage_weight > 0 || usage_scan.extruder_weights.is_empty(),
+                usage_weight,
             });
         }
+
+        let suggested_four_color_map = if filaments.len() > 4 {
+            let weighted: Vec<(usize, String, u64)> = filaments
+                .iter()
+                .map(|f| (f.index, f.color.clone(), f.usage_weight))
+                .collect();
+            compute_color_reduction(&weighted, 4, &HashMap::new()).slot_remap
+        } else {
+            HashMap::new()
+        };
 
         let mut warnings = Vec::new();
         let has_multi_color_overflow = filaments.len() > 4;
@@ -216,6 +246,34 @@ where
         };
 
         let enable_support = str_opt("enable_support", "0") == "1";
+        let layer_height_val = str_opt("layer_height", "0.20")
+            .parse::<f64>()
+            .unwrap_or(0.2);
+        let has_custom_speeds = self
+            .repo
+            .find_closest_process_profile(
+                &options.target_printer_id,
+                &options.nozzle_diameter,
+                layer_height_val,
+            )
+            .map(|proc_prof| {
+                Creator5SettingsTransformer::<R>::has_custom_speed_overrides(
+                    source_config,
+                    &proc_prof.settings,
+                )
+            })
+            .unwrap_or(false);
+
+        if usage_scan.has_painted_supports && !enable_support {
+            warnings.push(ConversionWarning {
+                level: WarningLevel::Info,
+                code: "PAINTED_SUPPORTS_ENABLED".to_string(),
+                message: "Painted support enforcers were detected; supports will be enabled automatically during conversion unless turned off manually."
+                    .to_string(),
+                params: None,
+            });
+        }
+
         let designer_settings = DesignerSettingsSummary {
             layer_height: str_opt("layer_height", "0.20"),
             initial_layer_height: str_opt("initial_layer_print_height", "0.20"),
@@ -274,6 +332,9 @@ where
             designer_settings,
             warnings,
             has_multi_color_overflow,
+            has_painted_supports: usage_scan.has_painted_supports,
+            has_custom_speeds,
+            suggested_four_color_map,
         })
     }
 

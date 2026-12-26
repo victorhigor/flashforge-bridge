@@ -1,6 +1,7 @@
 import React, { Suspense } from "react";
 import { useI18n } from "../../i18n/I18nContext";
 import { AboutModal } from "../organisms/AboutModal";
+import { ConversionReportModal } from "../organisms/ConversionReportModal";
 import { HeaderBar } from "../organisms/HeaderBar";
 import { FileQueuePanel } from "../organisms/FileQueuePanel";
 import { InspectorPanel } from "../organisms/InspectorPanel";
@@ -17,6 +18,7 @@ import type {
   CameraPreset,
   ConversionOptions,
   DesignerOverrides,
+  DetectedSlicersInfo,
   FilamentOverride,
   PlateExportMode,
   PlateMeshPayload,
@@ -44,12 +46,16 @@ interface ConverterWorkspaceTemplateProps {
   globalError: string | null;
   statusBanner: string | null;
   catalog: PrinterProfileInfo | null;
+  slicerInfo: DetectedSlicersInfo | null;
+  refreshingSlicers: boolean;
   options: ConversionOptions;
+  onRefreshSlicerPresets: () => void;
   cameraPreset: CameraPreset;
   autoRotate: boolean;
   updateState: UpdateState;
   appVersion: string;
   aboutOpen: boolean;
+  reportModalOpen: boolean;
   onAddFiles: () => void;
   onPickOutputDir: () => void;
   onClearOutputDir: () => void;
@@ -61,6 +67,8 @@ interface ConverterWorkspaceTemplateProps {
   onOpenReleasesPage: () => void;
   onOpenAbout: () => void;
   onCloseAbout: () => void;
+  onOpenReport: () => void;
+  onCloseReport: () => void;
   onOpenExternalUrl: (url: string) => void;
   onSelectQueueItem: (id: string) => void;
   onRemoveQueueItem: (id: string) => void;
@@ -77,6 +85,8 @@ interface ConverterWorkspaceTemplateProps {
     patch: Partial<FilamentOverride>
   ) => void;
   onResetFilamentOverrides: () => void;
+  onToggleFitToFourColors: (enabled: boolean) => void;
+  onChangeColorReductionTarget: (origSlot: number, targetHead: number) => void;
   filamentColorOverrides?: Record<number, string>;
   onConvertCurrent: () => void;
   onConvertAll: () => void;
@@ -101,12 +111,16 @@ export const ConverterWorkspaceTemplate: React.FC<
   globalError,
   statusBanner,
   catalog,
+  slicerInfo,
+  refreshingSlicers,
   options,
+  onRefreshSlicerPresets,
   cameraPreset,
   autoRotate,
   updateState,
   appVersion,
   aboutOpen,
+  reportModalOpen,
   onAddFiles,
   onPickOutputDir,
   onClearOutputDir,
@@ -118,6 +132,8 @@ export const ConverterWorkspaceTemplate: React.FC<
   onOpenReleasesPage,
   onOpenAbout,
   onCloseAbout,
+  onOpenReport,
+  onCloseReport,
   onOpenExternalUrl,
   onSelectQueueItem,
   onRemoveQueueItem,
@@ -131,6 +147,8 @@ export const ConverterWorkspaceTemplate: React.FC<
   onResetItemOverrides,
   onChangeFilamentOverride,
   onResetFilamentOverrides,
+  onToggleFitToFourColors,
+  onChangeColorReductionTarget,
   filamentColorOverrides,
   onConvertCurrent,
   onConvertAll,
@@ -285,12 +303,18 @@ export const ConverterWorkspaceTemplate: React.FC<
               item={selectedItem}
               activePlate={activePlate}
               catalog={catalog}
+              slicerInfo={slicerInfo}
+              refreshingSlicers={refreshingSlicers}
               options={options}
+              onRefreshSlicerPresets={onRefreshSlicerPresets}
               onChangeOptions={onChangeOptions}
               onChangeItemOverrides={onChangeItemOverrides}
               onResetItemOverrides={onResetItemOverrides}
               onChangeFilamentOverride={onChangeFilamentOverride}
               onResetFilamentOverrides={onResetFilamentOverrides}
+              onToggleFitToFourColors={onToggleFitToFourColors}
+              onChangeColorReductionTarget={onChangeColorReductionTarget}
+              onOpenReport={onOpenReport}
               onConvertCurrent={onConvertCurrent}
               onPickAnotherFile={onAddFiles}
               onRevealInFileManager={onRevealInFileManager}
@@ -397,6 +421,12 @@ export const ConverterWorkspaceTemplate: React.FC<
         onClose={onCloseAbout}
         onCheckUpdates={onCheckUpdates}
         onOpenExternalUrl={onOpenExternalUrl}
+      />
+
+      <ConversionReportModal
+        open={reportModalOpen}
+        result={selectedItem?.result ?? null}
+        onClose={onCloseReport}
       />
     </div>
   );

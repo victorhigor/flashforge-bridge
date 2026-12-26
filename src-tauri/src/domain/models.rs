@@ -90,6 +90,54 @@ pub struct FilamentOverride {
     pub material: Option<String>,
 }
 
+/// Modo de manejo de velocidades y aceleraciones al convertir.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedMode {
+    #[default]
+    Designer,
+    PrinterProfile,
+}
+
+fn default_target_slots() -> usize {
+    4
+}
+
+/// Configuracion opcional para fusionar modelos de 5+ colores en menos cabezales por similitud.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorReductionConfig {
+    pub enabled: bool,
+    #[serde(default = "default_target_slots")]
+    pub target_slots: usize,
+    #[serde(default)]
+    pub manual_remap: HashMap<usize, usize>,
+}
+
+/// Perfil de impresora detectado localmente en OrcaSlicer u Orca-Flashforge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedSlicerPreset {
+    pub id: String,
+    pub slicer: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherits: Option<String>,
+    pub is_user_preset: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_printer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_nozzle: Option<String>,
+}
+
+/// Resumen de slicers instalados y sus presets de maquina detectados.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedSlicersInfo {
+    pub installed_slicers: Vec<String>,
+    pub presets: Vec<DetectedSlicerPreset>,
+}
+
 /// Opciones configurables desde la interfaz para inspeccion y conversion.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,6 +156,14 @@ pub struct ConversionOptions {
     pub designer_overrides: Option<DesignerOverrides>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filament_overrides: Option<Vec<FilamentOverride>>,
+    #[serde(default)]
+    pub speed_mode: SpeedMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_reduction: Option<ColorReductionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_printer_preset_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_printer_preset_slicer: Option<String>,
 }
 
 impl Default for ConversionOptions {
@@ -123,6 +179,10 @@ impl Default for ConversionOptions {
             plate_export_mode: PlateExportMode::SingleFile,
             designer_overrides: None,
             filament_overrides: None,
+            speed_mode: SpeedMode::Designer,
+            color_reduction: None,
+            custom_printer_preset_name: None,
+            custom_printer_preset_slicer: None,
         }
     }
 }
@@ -155,6 +215,10 @@ pub struct FilamentInfo {
     pub mapped_profile: String,
     pub nozzle_temp: Option<String>,
     pub bed_temp: Option<String>,
+    #[serde(default)]
+    pub used_in_model: bool,
+    #[serde(default)]
+    pub usage_weight: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +275,12 @@ pub struct InspectResult {
     pub designer_settings: DesignerSettingsSummary,
     pub warnings: Vec<ConversionWarning>,
     pub has_multi_color_overflow: bool,
+    #[serde(default)]
+    pub has_painted_supports: bool,
+    #[serde(default)]
+    pub has_custom_speeds: bool,
+    #[serde(default)]
+    pub suggested_four_color_map: HashMap<usize, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,6 +380,58 @@ impl PlateMeshPayload {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportCategory {
+    Preserved,
+    Mapped,
+    Adjusted,
+    Discarded,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedSourceColor {
+    pub original_index: usize,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadSheetEntry {
+    pub head_label: String,
+    pub slot_index: usize,
+    pub color: String,
+    pub material: String,
+    pub mapped_profile: String,
+    pub nozzle_temp: String,
+    pub bed_temp: String,
+    pub is_used: bool,
+    #[serde(default)]
+    pub merged_from_slots: Vec<MergedSourceColor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportEntry {
+    pub category: ReportCategory,
+    pub key: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversionReport {
+    pub load_sheet: Vec<LoadSheetEntry>,
+    pub entries: Vec<ReportEntry>,
+    pub trimmed_unused_filaments: usize,
+    pub merged_color_count: usize,
+    pub prime_tower_disabled: bool,
+    pub painted_supports_enabled: bool,
+    pub clamped_temperatures: usize,
+    pub speed_mode: SpeedMode,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversionResult {
@@ -325,6 +447,7 @@ pub struct ConversionResult {
     pub preserved_settings_count: usize,
     pub recentered: bool,
     pub warnings: Vec<ConversionWarning>,
+    pub report: ConversionReport,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +502,8 @@ pub struct PrinterProfileSpec {
     pub plate_spacing_mm: f64,
     pub nozzles: Vec<String>,
     pub supported_materials: Vec<String>,
+    pub max_nozzle_temp: u32,
+    pub max_bed_temp: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

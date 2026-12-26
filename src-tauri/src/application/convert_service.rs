@@ -1,13 +1,15 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::application::color_quantizer::compute_color_reduction;
 use crate::application::settings_converter::Creator5SettingsTransformer;
 use crate::application::xml_rewriter::QuickXmlModelTransformer;
 use crate::domain::errors::ConverterError;
 use crate::domain::models::{ConversionOptions, ConversionResult, PlateExportMode};
 use crate::domain::ports::{
-    ProfileRepository, SettingsTransformer, ThreeMfArchiveStore, XmlModelTransformer,
+    ConversionContext, ProfileRepository, SettingsTransformer, ThreeMfArchiveStore,
+    TransformedSettings, XmlModelTransformer,
 };
 use crate::infrastructure::metadata_cache::{CachedThreeMfMetadata, ThreeMfMetadataCache};
 use crate::infrastructure::xml_parser::QuickXmlPlateExtractor;
@@ -148,11 +150,32 @@ where
         let source_config = &cached.source_config;
 
         let source_bed = Creator5SettingsTransformer::<R>::parse_bed_bounds(source_config);
-        let transformed = self
-            .settings_transformer
-            .transform_project_settings(source_config, options)?;
+        let src_colors =
+            Creator5SettingsTransformer::<R>::extract_string_list(source_config, "filament_colour");
+        let src_types =
+            Creator5SettingsTransformer::<R>::extract_string_list(source_config, "filament_type");
+        let src_profiles = Creator5SettingsTransformer::<R>::extract_string_list(
+            source_config,
+            "filament_settings_id",
+        );
+        let original_count = src_colors
+            .len()
+            .max(src_types.len())
+            .max(src_profiles.len())
+            .max(1);
 
-        let json_bytes = serde_json::to_vec_pretty(&transformed.config)?;
+        let override_color_map: HashMap<usize, String> = options
+            .filament_overrides
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|ov| {
+                ov.color
+                    .as_deref()
+                    .and_then(Creator5SettingsTransformer::<R>::normalize_hex_color)
+                    .map(|c| (ov.index, c))
+            })
+            .collect();
 
         let owned_model_xml;
         let model_xml_bytes: &[u8] = if let Some(ref bytes) = cached.model_xml_bytes {
@@ -196,78 +219,240 @@ where
             .and_then(|o| o.enable_support)
             == Some(false);
 
-        let write_filtered_archive =
-            |kept_set: Option<&HashSet<usize>>, out_path: &Path| -> Result<bool, ConverterError> {
-                let selection = kept_set.map(|set| {
-                    QuickXmlModelTransformer::compute_plate_filter_selection(
-                        &cached.parsed_model_meta,
-                        cached.model_settings.as_ref(),
-                        set,
-                    )
+        let write_filtered_archive = |kept_set: Option<&HashSet<usize>>,
+                                      out_path: &Path|
+         -> Result<(bool, TransformedSettings), ConverterError> {
+            let selection = kept_set.map(|set| {
+                QuickXmlModelTransformer::compute_plate_filter_selection(
+                    &cached.parsed_model_meta,
+                    cached.model_settings.as_ref(),
+                    set,
+                )
+            });
+
+            let scan = QuickXmlPlateExtractor::scan_archive_usage_and_supports(
+                self.archive_store.as_ref(),
+                source_path,
+                &cached.parsed_model_meta,
+                cached.model_settings.as_ref(),
+                Some(model_xml_bytes),
+                cached.custom_gcode_bytes(),
+                selection.as_ref().map(|s| &s.kept_resource_ids),
+                selection.as_ref().map(|s| &s.kept_external_paths),
+            );
+
+            // 1. Recorte automatico de filamentos no usados
+            let mut active_set: BTreeSet<usize> = scan
+                .extruder_weights
+                .keys()
+                .copied()
+                .filter(|&e| e >= 1 && e <= original_count)
+                .collect();
+            if active_set.is_empty() {
+                for s in 1..=original_count {
+                    active_set.insert(s);
+                }
+            }
+            let active_list: Vec<usize> = active_set.into_iter().collect();
+            let trimmed_unused_count = original_count.saturating_sub(active_list.len());
+
+            // 2. Reduccion perceptual opcional (>4 colores -> 4 cabezales)
+            let mut final_active_slots = active_list.clone();
+            let mut extruder_remap: HashMap<usize, usize> = HashMap::new();
+            let mut merged_sources: HashMap<usize, Vec<(usize, String)>> = HashMap::new();
+
+            if let Some(ref cr) = options.color_reduction {
+                let target_k = cr.target_slots.max(1);
+                if cr.enabled && active_list.len() > target_k {
+                    let weighted: Vec<(usize, String, u64)> = active_list
+                        .iter()
+                        .map(|&orig_slot| {
+                            let base_col = src_colors
+                                .get(orig_slot - 1)
+                                .filter(|c| !c.trim().is_empty())
+                                .cloned()
+                                .unwrap_or_else(|| "#FFFFFF".to_string());
+                            let eff_col = override_color_map
+                                .get(&orig_slot)
+                                .cloned()
+                                .unwrap_or(base_col);
+                            let weight = scan.extruder_weights.get(&orig_slot).copied().unwrap_or(0);
+                            (orig_slot, eff_col, weight)
+                        })
+                        .collect();
+                    let plan = compute_color_reduction(&weighted, target_k, &cr.manual_remap);
+                    final_active_slots = plan.kept_orig_slots;
+                    extruder_remap = plan.slot_remap;
+                    merged_sources = plan.merged_sources;
+                }
+            }
+
+            if extruder_remap.is_empty() && trimmed_unused_count > 0 {
+                for (new_idx, &orig_slot) in final_active_slots.iter().enumerate() {
+                    extruder_remap.insert(orig_slot, new_idx + 1);
+                }
+            }
+
+            let needs_remap = extruder_remap.iter().any(|(k, v)| k != v);
+
+            let stripped_entries = vec![
+                "Metadata/cut_information.xml".to_string(),
+                "Metadata/filament_sequence.json".to_string(),
+                "Metadata/plate_*.json".to_string(),
+            ];
+
+            let custom_machine_overrides = options
+                .custom_printer_preset_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|preset_name| {
+                    let overrides =
+                        crate::infrastructure::slicer_presets::load_sanitized_preset_overrides(
+                            options.custom_printer_preset_slicer.as_deref(),
+                            preset_name,
+                        );
+                    (preset_name.to_string(), overrides)
                 });
 
-                let mut replacements: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-                replacements.insert(
-                    "Metadata/project_settings.config".to_string(),
-                    json_bytes.clone(),
-                );
+            let ctx = ConversionContext {
+                active_source_slots: Some(final_active_slots),
+                extruder_remap: extruder_remap.clone(),
+                merged_sources,
+                trimmed_unused_count,
+                has_painted_supports: scan.has_painted_supports,
+                stripped_entries,
+                custom_machine_overrides,
+            };
 
-                let (new_model_bytes, recentered) =
-                    self.xml_transformer.rewrite_3dmodel_xml_with_bounds(
-                        model_xml_bytes,
-                        &cached.parsed_model_meta,
-                        cached.model_settings.as_ref(),
-                        &cached.instance_world_bounds,
-                        source_bed,
-                        &target_spec,
-                        options.recenter_if_different_bed,
-                        kept_set,
-                        selection.as_ref(),
-                    )?;
-                replacements.insert("3D/3dmodel.model".to_string(), new_model_bytes);
+            let transformed = self
+                .settings_transformer
+                .transform_project_settings_with_context(source_config, options, &ctx)?;
+            let json_bytes = serde_json::to_vec_pretty(&transformed.config)?;
 
-                if let Some(ref ms_bytes) = cached.model_settings_bytes {
-                    let kept_objs = selection.as_ref().map(|s| &s.kept_resource_ids);
-                    let new_ms_bytes = self.xml_transformer.rewrite_model_settings_xml_filtered(
-                        ms_bytes,
-                        transformed.enable_support,
-                        force_disable_support,
-                        transformed.filament_count_final,
-                        kept_set,
-                        kept_objs,
+            let mut replacements: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+            replacements.insert("Metadata/project_settings.config".to_string(), json_bytes);
+
+            let (mut new_model_bytes, recentered) =
+                self.xml_transformer.rewrite_3dmodel_xml_with_bounds(
+                    model_xml_bytes,
+                    &cached.parsed_model_meta,
+                    cached.model_settings.as_ref(),
+                    &cached.instance_world_bounds,
+                    source_bed,
+                    &target_spec,
+                    options.recenter_if_different_bed,
+                    kept_set,
+                    selection.as_ref(),
+                )?;
+
+            if needs_remap {
+                let (remapped_model, changed) =
+                    QuickXmlModelTransformer::rewrite_mesh_paint_colors(
+                        &new_model_bytes,
+                        &extruder_remap,
                     )?;
-                    replacements.insert("Metadata/model_settings.config".to_string(), new_ms_bytes);
+                if changed {
+                    new_model_bytes = remapped_model;
                 }
+            }
+            replacements.insert("3D/3dmodel.model".to_string(), new_model_bytes);
 
-                self.archive_store.copy_and_patch_archive(
+            if let Some(ref ms_bytes) = cached.model_settings_bytes {
+                let kept_objs = selection.as_ref().map(|s| &s.kept_resource_ids);
+                let new_ms_bytes = self.xml_transformer.rewrite_model_settings_xml_filtered(
+                    ms_bytes,
+                    transformed.enable_support,
+                    force_disable_support,
+                    transformed.filament_count_final,
+                    kept_set,
+                    kept_objs,
+                    if needs_remap {
+                        Some(&extruder_remap)
+                    } else {
+                        None
+                    },
+                )?;
+                replacements.insert("Metadata/model_settings.config".to_string(), new_ms_bytes);
+            }
+
+            if needs_remap {
+                let final_colors = Creator5SettingsTransformer::<R>::extract_string_list(
+                    &transformed.config,
+                    "filament_colour",
+                );
+                let external_to_check: Option<&HashSet<String>> =
+                    selection.as_ref().map(|s| &s.kept_external_paths);
+
+                if let Ok(selected_objs) = self.archive_store.read_selected_entries(
                     source_path,
-                    out_path,
-                    &replacements,
                     &|name| {
-                        if Self::should_strip_entry(name) {
+                        if name == "Metadata/custom_gcode_per_layer.xml" {
                             return true;
                         }
-                        if let (Some(sel), Some(kset)) = (selection.as_ref(), kept_set) {
-                            if name.starts_with("3D/Objects/") && name.ends_with(".model") {
-                                return !sel.kept_external_paths.contains(name);
-                            }
-                            if let Some(png_plate_id) = Self::extract_plate_png_id(name) {
-                                if !kset.contains(&png_plate_id)
-                                    && !sel.kept_thumbnail_paths.contains(name)
-                                {
-                                    return true;
-                                }
-                            }
+                        if name.starts_with("3D/Objects/") && name.ends_with(".model") {
+                            return external_to_check
+                                .map(|set| set.contains(name))
+                                .unwrap_or(true);
                         }
                         false
                     },
-                )?;
+                ) {
+                    for (entry_name, bytes) in selected_objs {
+                        if entry_name == "Metadata/custom_gcode_per_layer.xml" {
+                            let (next, changed) =
+                                QuickXmlModelTransformer::rewrite_custom_gcode_per_layer_xml(
+                                    &bytes,
+                                    &extruder_remap,
+                                    &final_colors,
+                                )?;
+                            if changed {
+                                replacements.insert(entry_name, next);
+                            }
+                        } else {
+                            let (next, changed) =
+                                QuickXmlModelTransformer::rewrite_mesh_paint_colors(
+                                    &bytes,
+                                    &extruder_remap,
+                                )?;
+                            if changed {
+                                replacements.insert(entry_name, next);
+                            }
+                        }
+                    }
+                }
+            }
 
-                Ok(recentered)
-            };
+            self.archive_store.copy_and_patch_archive(
+                source_path,
+                out_path,
+                &replacements,
+                &|name| {
+                    if Self::should_strip_entry(name) {
+                        return true;
+                    }
+                    if let (Some(sel), Some(kset)) = (selection.as_ref(), kept_set) {
+                        if name.starts_with("3D/Objects/") && name.ends_with(".model") {
+                            return !sel.kept_external_paths.contains(name);
+                        }
+                        if let Some(png_plate_id) = Self::extract_plate_png_id(name) {
+                            if !kset.contains(&png_plate_id)
+                                && !sel.kept_thumbnail_paths.contains(name)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    false
+                },
+            )?;
+
+            Ok((recentered, transformed))
+        };
 
         let mut output_paths: Vec<PathBuf> = Vec::new();
         let mut any_recentered = false;
+        let mut primary_transformed: Option<TransformedSettings> = None;
 
         let is_multi_plate_source = all_plate_ids.len() > 1;
         if options.plate_export_mode == PlateExportMode::SplitByPlate && is_multi_plate_source {
@@ -280,8 +465,12 @@ where
                 );
                 let mut single_set = HashSet::new();
                 single_set.insert(pid);
-                if write_filtered_archive(Some(&single_set), &out_path)? {
+                let (recentered, tr) = write_filtered_archive(Some(&single_set), &out_path)?;
+                if recentered {
                     any_recentered = true;
+                }
+                if primary_transformed.is_none() {
+                    primary_transformed = Some(tr);
                 }
                 output_paths.push(out_path);
             }
@@ -297,9 +486,14 @@ where
             } else {
                 None
             };
-            any_recentered = write_filtered_archive(subset_set.as_ref(), &out_path)?;
+            let (recentered, tr) = write_filtered_archive(subset_set.as_ref(), &out_path)?;
+            any_recentered = recentered;
+            primary_transformed = Some(tr);
             output_paths.push(out_path);
         }
+
+        let transformed = primary_transformed
+            .ok_or_else(|| ConverterError::InvalidThreeMf("No plates selected to convert".into()))?;
 
         let primary_path = output_paths
             .first()
@@ -328,6 +522,7 @@ where
             preserved_settings_count: transformed.preserved_settings_count,
             recentered: any_recentered,
             warnings: transformed.warnings,
+            report: transformed.report,
         })
     }
 }

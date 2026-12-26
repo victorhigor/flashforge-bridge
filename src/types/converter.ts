@@ -1,8 +1,16 @@
 export type BedType = "textured_pei" | "smooth_pei" | "cool_plate";
 export type FilamentBrand = "generic" | "flashforge";
+export type SpeedMode = "designer" | "printer_profile";
 export type WarningLevel = "info" | "warning" | "error";
 export type CameraPreset = "perspective" | "top" | "front";
 export type PlateExportMode = "single_file" | "split_by_plate";
+export type ReportCategory = "preserved" | "mapped" | "adjusted" | "discarded";
+
+export interface ColorReductionConfig {
+  enabled: boolean;
+  targetSlots: number;
+  manualRemap: Record<number, number>;
+}
 
 export interface DesignerOverrides {
   layerHeight?: string;
@@ -25,6 +33,21 @@ export interface FilamentOverridePayload {
   material?: string;
 }
 
+export interface DetectedSlicerPreset {
+  id: string;
+  slicer: string;
+  name: string;
+  inherits?: string;
+  isUserPreset: boolean;
+  matchedPrinterId?: string;
+  matchedNozzle?: string;
+}
+
+export interface DetectedSlicersInfo {
+  installedSlicers: string[];
+  presets: DetectedSlicerPreset[];
+}
+
 export interface ConversionOptions {
   targetPrinterId: string;
   nozzleDiameter: string;
@@ -36,6 +59,10 @@ export interface ConversionOptions {
   plateExportMode?: PlateExportMode;
   designerOverrides?: DesignerOverrides;
   filamentOverrides?: FilamentOverridePayload[];
+  speedMode?: SpeedMode;
+  colorReduction?: ColorReductionConfig;
+  customPrinterPresetName?: string;
+  customPrinterPresetSlicer?: string;
 }
 
 export interface ConversionWarning {
@@ -53,6 +80,8 @@ export interface FilamentInfo {
   mappedProfile: string;
   nozzleTemp: string | null;
   bedTemp: string | null;
+  usedInModel: boolean;
+  usageWeight: number;
 }
 
 export interface DesignerSettingsSummary {
@@ -101,6 +130,9 @@ export interface InspectResult {
   designerSettings: DesignerSettingsSummary;
   warnings: ConversionWarning[];
   hasMultiColorOverflow: boolean;
+  hasPaintedSupports: boolean;
+  hasCustomSpeeds: boolean;
+  suggestedFourColorMap: Record<number, number>;
 }
 
 export interface MeshPartData {
@@ -121,6 +153,40 @@ export interface PlateMeshPayload {
   parts: MeshPartData[];
 }
 
+export interface MergedSourceColor {
+  originalIndex: number;
+  color: string;
+}
+
+export interface LoadSheetEntry {
+  headLabel: string;
+  slotIndex: number;
+  color: string;
+  material: string;
+  mappedProfile: string;
+  nozzleTemp: string;
+  bedTemp: string;
+  isUsed: boolean;
+  mergedFromSlots: MergedSourceColor[];
+}
+
+export interface ReportEntry {
+  category: ReportCategory;
+  key: string;
+  detail: string;
+}
+
+export interface ConversionReport {
+  loadSheet: LoadSheetEntry[];
+  entries: ReportEntry[];
+  trimmedUnusedFilaments: number;
+  mergedColorCount: number;
+  primeTowerDisabled: boolean;
+  paintedSupportsEnabled: boolean;
+  clampedTemperatures: number;
+  speedMode: SpeedMode;
+}
+
 export interface ConversionResult {
   sourcePath: string;
   outputPath: string;
@@ -134,6 +200,7 @@ export interface ConversionResult {
   preservedSettingsCount: number;
   recentered: boolean;
   warnings: ConversionWarning[];
+  report: ConversionReport;
 }
 
 export interface BedOptionInfo {
@@ -158,6 +225,8 @@ export interface PrinterProfileSpec {
   plateSpacingMm: number;
   nozzles: string[];
   supportedMaterials: string[];
+  maxNozzleTemp: number;
+  maxBedTemp: number;
 }
 
 export interface PrinterProfileInfo {
@@ -176,6 +245,8 @@ export interface QueueItem {
   plateExportMode: PlateExportMode;
   designerOverrides: DesignerOverrides;
   filamentOverrides: Record<number, FilamentOverride>;
+  fitToFourColors: boolean;
+  colorReductionMap: Record<number, number>;
   result?: ConversionResult;
   errorMessage?: string;
 }

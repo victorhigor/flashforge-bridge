@@ -1,4 +1,5 @@
-import { check, type Update } from "@tauri-apps/plugin-updater";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -15,18 +16,19 @@ export interface UpdateProgressInfo {
   progressPercent?: number;
 }
 
+export type UpdateInstallOutcome = "installed" | "cancelled";
+
 export async function checkForUpdate(): Promise<Update | null> {
   return check();
 }
 
-export async function installUpdate(
-  update: Update,
+function createProgressHandler(
   onProgress: (info: UpdateProgressInfo) => void
-): Promise<void> {
+): (event: DownloadEvent) => void {
   let downloadedBytes = 0;
   let totalBytes: number | undefined;
 
-  await update.downloadAndInstall((event) => {
+  return (event: DownloadEvent) => {
     switch (event.event) {
       case "Started":
         totalBytes = event.data.contentLength;
@@ -58,9 +60,41 @@ export async function installUpdate(
         });
         break;
     }
-  });
+  };
+}
 
+export async function installUpdate(
+  update: Update,
+  onProgress: (info: UpdateProgressInfo) => void
+): Promise<UpdateInstallOutcome> {
+  let linuxPkgKind: string | null = null;
+  try {
+    linuxPkgKind = await invoke<string | null>(
+      "get_linux_package_installer_kind"
+    );
+  } catch {
+    linuxPkgKind = null;
+  }
+
+  const handleEvent = createProgressHandler(onProgress);
+
+  if (linuxPkgKind === "rpm" || linuxPkgKind === "deb") {
+    const onEvent = new Channel<DownloadEvent>();
+    onEvent.onmessage = handleEvent;
+    const outcome = await invoke<UpdateInstallOutcome>(
+      "install_linux_package_update",
+      { onEvent }
+    );
+    if (outcome === "cancelled") {
+      return "cancelled";
+    }
+    await relaunch();
+    return "installed";
+  }
+
+  await update.downloadAndInstall(handleEvent);
   await relaunch();
+  return "installed";
 }
 
 export async function openExternalUrl(url: string): Promise<void> {

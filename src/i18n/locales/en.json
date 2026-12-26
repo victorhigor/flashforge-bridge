@@ -70,6 +70,11 @@
     "openInSlicer": "Open in slicer",
     "printerLabel": "Printer",
     "nozzleLabel": "Nozzle",
+    "slicerPresetLabel": "Slicer preset",
+    "slicerPresetDefault": "Official embedded profile",
+    "slicerPresetHint": "Exports exact preset name; private network/API keys are excluded",
+    "slicerPresetRefreshTooltip": "Rescan installed OrcaSlicer / Orca-Flashforge presets",
+    "slicerPresetOtherSuffix": "[other]",
     "bedSurfaceLabel": "Bed surface",
     "filamentProfileLabel": "Filament profile",
     "filamentBrandGeneric": "Generic (Flashforge)",
@@ -86,6 +91,15 @@
     "customColorLabel": "Custom hex color",
     "resetColorButton": "Restore original color",
     "materialOverriddenHint": "{{material}} profile & temps",
+    "speedModeLabel": "Speeds",
+    "speedModeDesigner": "Designer (.3mf)",
+    "speedModePrinter": "Printer profile",
+    "speedModeCustomHint": "This .3mf includes custom speeds/accelerations",
+    "fitToFourLabel": "Fit to 4 heads (T0–T3)",
+    "fitToFourHint": "Merges similar colors automatically; adjust per slot below",
+    "unusedSlotTag": "Unused",
+    "mergeTargetAria": "Target head for merged filament #{{index}}",
+    "viewReportButton": "View report & T0–T3 load sheet",
     "designerSettingsHeading": "Preserved designer settings",
     "pickAnotherFile": "Choose another .3mf file"
   },
@@ -128,7 +142,14 @@
     "MULTI_COLOR_FILAMENT_CHANGE": "Detected {{count}} colors/filaments. All were preserved intact so {{printer}} can handle filament swaps.",
     "SINGLE_EXTRUDER_MULTICOLOR": "Detected {{count}} colors, while {{printer}} is a single-extruder printer. Colors were preserved for manual filament swaps or slicer reassignment.",
     "DIFFERENT_SOURCE_BED": "Source bed {{srcW}}×{{srcD}} mm detected; it will be adjusted to the {{dstW}}×{{dstD}} mm bed.",
-    "PLATE_EXCEEDS_BED": "{{plateName}} exceeds {{printer}} build limits ({{width}} × {{depth}} × {{height}} mm)."
+    "PLATE_EXCEEDS_BED": "{{plateName}} exceeds {{printer}} build limits ({{width}} × {{depth}} × {{height}} mm).",
+    "PRIME_TOWER_DISABLED_SINGLE_COLOR": "Disabled the prime tower because only 1 filament color is active.",
+    "PAINTED_SUPPORTS_ENABLED": "Painted support enforcers were detected; supports will be enabled automatically unless disabled manually.",
+    "TEMPERATURE_CLAMPED": "Clamped {{count}} temperature setting(s) to {{printer}} hardware limits (max nozzle {{maxNozzle}} °C, max bed {{maxBed}} °C).",
+    "DESIGNER_SPEEDS_APPLIED": "Applied {{count}} custom speed/acceleration setting(s) from the .3mf ({{clamped}} clamped to printer limits).",
+    "PRINTER_SPEEDS_OVERRIDED_DESIGNER": "Using official printer speeds; {{count}} custom speed/acceleration setting(s) from the .3mf were ignored.",
+    "UNUSED_FILAMENTS_TRIMMED": "Removed {{count}} unused filament slot(s) not referenced by the exported geometry.",
+    "COLORS_MERGED_TO_4": "Merged {{merged}} extra color(s) into {{target}} heads by perceptual similarity."
   },
   "errors": {
     "onlyThreeMf": "Only .3mf files are supported.",
@@ -179,5 +200,32 @@
     "checkingUpdates": "Checking...",
     "closeButton": "Close",
     "closeAria": "Close About dialog"
+  },
+  "report": {
+    "title": "Conversion Report & Load Sheet",
+    "subtitle": "{{fileName}} · {{printer}}",
+    "closeAria": "Close conversion report",
+    "closeButton": "Close",
+    "tabLoadSheet": "Load sheet (T0–T3)",
+    "tabDetails": "Changes ({{count}})",
+    "copyLoadSheetButton": "Copy load sheet",
+    "copiedButton": "Copied!",
+    "nozzleTempLabel": "Nozzle",
+    "bedTempLabel": "Bed",
+    "paddingTag": "Empty / padding",
+    "mergedFromLabel": "Merged:",
+    "chipTrimmed": "{{count}} unused trimmed",
+    "chipMerged": "{{count}} colors merged",
+    "chipPrimeTowerOff": "Prime tower disabled",
+    "chipPaintedSupports": "Painted supports enabled",
+    "chipClampedTemps": "{{count}} temps clamped",
+    "filterAll": "All",
+    "emptyCategory": "No entries in this category.",
+    "categories": {
+      "preserved": "Preserved",
+      "mapped": "Mapped",
+      "adjusted": "Adjusted",
+      "discarded": "Discarded"
+    }
   }
 }
