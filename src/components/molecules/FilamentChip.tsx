@@ -167,7 +167,7 @@ export const FilamentChip: React.FC<FilamentChipProps> = ({
         </select>
       ) : (
         <span
-          className={`truncate text-[11px] ${
+          className={`min-w-0 truncate text-[11px] ${
             isMaterialOverridden ? "text-[#7dd3fc]" : "text-[#94a3b8]"
           }`}
         >

@@ -94,10 +94,17 @@ pub async fn get_plate_mesh(
     file_path: String,
     plate_id: usize,
     options: ConversionOptions,
+    full_quality: Option<bool>,
 ) -> Result<tauri::ipc::Response, ConverterError> {
     let inspect_service = Arc::clone(&state.inspect_service);
+    let use_full_quality = full_quality.unwrap_or(false);
     let binary_payload = tauri::async_runtime::spawn_blocking(move || {
-        let payload = inspect_service.extract_plate_mesh(Path::new(&file_path), plate_id, &options)?;
+        let payload = inspect_service.extract_plate_mesh(
+            Path::new(&file_path),
+            plate_id,
+            &options,
+            use_full_quality,
+        )?;
         payload.encode_binary_ipc()
     })
     .await

@@ -1,5 +1,6 @@
 pub mod embedded_profiles;
 pub mod linux_updater;
+pub mod mesh_simplifier;
 pub mod metadata_cache;
 pub mod paint_decoder;
 pub mod slicer_presets;

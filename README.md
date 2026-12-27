@@ -1,6 +1,6 @@
 # Flashforge Bridge — 3MF Converter for Flashforge Printers
 
-[Leer en Espanol](README.es.md)
+[Leer en Español](README.es.md)
 
 Desktop application built with **Rust + Tauri v2 + React + TypeScript + Three.js** for **macOS, Windows, and Linux** to convert `.3mf` project files downloaded from MakerWorld, Bambu Studio, Printables, or OrcaSlicer for **Flashforge Creator 5, Creator 5 Pro, AD5X, Adventurer 5M, and Adventurer 5M Pro**, preserving the author's print settings and running 100% locally.
 
@@ -21,15 +21,21 @@ Desktop application built with **Rust + Tauri v2 + React + TypeScript + Three.js
 ## Key Features
 
 - **Embedded official profiles**: bundles official machine, process, and filament profiles for **Creator 5**, **Creator 5 Pro**, **AD5X**, **Adventurer 5M**, and **Adventurer 5M Pro** (`0.25`, `0.4`, `0.6`, and `0.8 mm` nozzles) extracted from Orca-Flashforge.
-- **Preserves designer settings**: keeps layer height, wall loops, infill density/pattern, supports (including tree supports), brim, ironing, seams, build plates, and custom temperatures via `different_settings_to_system`.
-- **Full multi-color support (including 5+ colors)**:
+- **Preserves designer settings, speeds, and overrides**: keeps layer height, wall loops, infill density/pattern, supports (including tree supports), brim, ironing, seams, build plates, and custom temperatures via `different_settings_to_system`. Detects custom speeds/accelerations with a toggle between **Designer (`.3mf`)** and **Printer profile**, and supports live per-item overrides from the inspector.
+- **Full multi-color support, OKLab 4-color reduction, and live filament editor**:
   - Projects with fewer than 4 filaments are padded to match the 4 physical extruders of the Creator 5.
   - Projects with 5 or more colors/filaments keep **all** colors and purge matrices intact so the printer can manage filament swaps.
+  - Optional perceptual **OKLab 4-color reduction** merges similar colors down to 4 heads (`T0`–`T3`) with manual head remapping.
+  - Live **filament color and material editor** updates the 3D preview immediately and applies overrides during conversion.
+- **Smart cleanup**: automatically prunes unused filament slots, disables the prime tower for single-color prints, enables supports when painted support enforcers are detected, and clamps out-of-range nozzle/bed temperatures with explicit warnings.
+- **Conversion report**: interactive report modal displaying a physical `T0`–`T3` load sheet alongside a categorized breakdown of **preserved**, **mapped**, **adjusted**, and **discarded** settings.
+- **Local slicer preset detection**: automatically detects installed **OrcaSlicer** and **Orca-Flashforge** printer presets on your system while sanitizing private network, API, and credential keys.
 - **Smart material mapping**: maps Bambu/MakerWorld filament profiles (`PLA`, `PLA Matte`, `PLA Silk`, `PETG`, `ABS`, `ASA`, `TPU`, `PA-CF`, etc.) to the closest `Generic @FF C5` or `Flashforge @FF C5` profile.
-- **Plate spacing and recentering**: remaps multi-plate spacing to `306 mm` (Orca-Flashforge / OrcaSlicer) and optionally recenters models sourced from smaller beds (such as Bambu Lab A1 mini `180 x 180 mm`).
-- **Interactive 3D plate viewer**: renders each plate on a virtual `256 x 256 mm` PEI build plate with millimeter dimension callouts, per-side clearance calculation, plate thumbnails, and camera presets.
+- **Plate selection, spacing, recentering, and split export**: remaps multi-plate spacing to Orca-Flashforge / OrcaSlicer layout (`307.2 mm` on `256 mm` beds), optionally recenters models sourced from smaller beds (such as Bambu Lab A1 mini `180 x 180 mm`), and lets you export selected plates either in a single `.3mf` or split into independent files.
+- **Interactive 3D plate viewer with normal-aware optimization**: renders each plate on a virtual PEI build plate with millimeter dimension callouts, per-side clearance calculation, plate thumbnails, and camera presets. High-density models (`>600k` triangles) use **normal-aware spatial grid clustering** that preserves thin double-sided geometry (such as wings or fins) without artifacts, plus an interactive quality badge to toggle between **Optimized preview** and **Full quality** on demand (resetting automatically when switching files or plates).
 - **Single and batch workflow**: drag-and-drop one or multiple `.3mf` files, export `Name_CREATOR5.3mf`, and open directly in your system file manager or installed slicer (macOS, Windows, and Linux).
-- **Multi-language UI**: auto-detects the OS language (falling back to English), includes an interactive language selector in the header, and supports importing custom `.json` language files at runtime.
+- **Multi-language UI**: built-in **English**, **Spanish**, and **Japanese** translations with OS language auto-detection (falling back to English), an interactive language selector in the header, and runtime import of custom `.json` language files.
+- **Built-in updater**: checks for and installs new releases directly from the app, including native **Linux `.deb` / `.rpm`** updates with a single `pkexec` prompt and Fedora RPM 6 unsigned package compatibility.
 
 ## Installation
 
@@ -51,13 +57,17 @@ If Windows Defender SmartScreen displays **"Windows protected your PC"**, click 
 
 ### Linux
 
-Run the AppImage directly or install the `.deb` package:
+Run the AppImage directly or install the `.deb` / `.rpm` package:
 
 ```bash
 chmod +x Flashforge*.AppImage
-# or
+# Debian / Ubuntu
 sudo dpkg -i Flashforge*.deb
+# Fedora / openSUSE / RHEL
+sudo dnf install ./Flashforge*.rpm
 ```
+
+Once installed, Flashforge Bridge can check for and install updates directly from inside the app (including `.deb` and `.rpm` packages on Linux via a single `pkexec` authorization prompt).
 
 ## Adding a New Language (Translations)
 
@@ -88,15 +98,15 @@ Flashforge Bridge supports adding new languages in two ways:
 ### Rust Backend (`src-tauri/src/`) — SOLID Principles
 
 - `domain/`: core entities (`models.rs`), typed errors (`errors.rs`), and repository/service traits (`ports.rs`).
-- `infrastructure/`: embedded profile repository (`embedded_profiles.rs`), ZIP container store (`zip_archive.rs`), XML parser and 3D mesh extractor (`xml_parser.rs`), and macOS native opener (`system_opener.rs`).
-- `application/`: project settings transformer (`settings_converter.rs`), XML rewriter (`xml_rewriter.rs`), inspection service (`inspect_service.rs`), and conversion service (`convert_service.rs`).
+- `infrastructure/`: embedded profile repository (`embedded_profiles.rs`), ZIP container store (`zip_archive.rs`), XML parser and 3D mesh extractor (`xml_parser.rs`), normal-aware mesh simplifier (`mesh_simplifier.rs`), paint-color decoder (`paint_decoder.rs`), parsed metadata cache (`metadata_cache.rs`), local slicer preset detector (`slicer_presets.rs`), Linux `.deb`/`.rpm` updater (`linux_updater.rs`), and cross-platform native opener (`system_opener.rs`).
+- `application/`: project settings transformer (`settings_converter.rs`), XML rewriter (`xml_rewriter.rs`), perceptual OKLab color quantizer (`color_quantizer.rs`), inspection service (`inspect_service.rs`), and conversion service (`convert_service.rs`).
 - `presentation/`: Tauri IPC commands and dependency injection container (`commands.rs`).
 
 ### React Frontend (`src/`) — Atomic Design
 
 - `src/components/atoms/`: `AppLogo`, `Button`, `Badge`, `ColorSwatch`, `SelectControl`, `ToggleSwitch`, `Spinner`.
-- `src/components/molecules/`: `DropZone`, `LanguageSelector`, `PlateThumbnailButton`, `FilamentChip`, `SettingRow`, `CameraControlBar`, `FileQueueItem`, `WarningBanner`, `DesignerSummaryGrid`.
-- `src/components/organisms/`: `HeaderBar`, `FileQueuePanel`, `InspectorPanel`, `PlateSelectorStrip`, `PlateViewport3D`.
+- `src/components/molecules/`: `BusyOverlay`, `CameraControlBar`, `DesignerSummaryGrid`, `DropZone`, `FilamentChip`, `FilamentColorPicker`, `FileQueueItem`, `LanguageSelector`, `PlateThumbnailButton`, `PreviewQualityBadge`, `SettingRow`, `UpdateBanner`, `WarningBanner`.
+- `src/components/organisms/`: `AboutModal`, `ConversionReportModal`, `FileQueuePanel`, `HeaderBar`, `InspectorPanel`, `PlateSelectorStrip`, `PlateViewport3D`.
 - `src/components/templates/`: `ConverterWorkspaceTemplate`.
 - `src/pages/`: `HomePage`.
 - `src/i18n/`: `I18nContext.tsx`, `loader.ts`, `types.ts`, and `locales/*.json`.

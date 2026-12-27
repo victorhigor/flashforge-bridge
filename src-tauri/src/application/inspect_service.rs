@@ -343,6 +343,7 @@ where
         file_path: &Path,
         plate_id: usize,
         options: &ConversionOptions,
+        full_quality: bool,
     ) -> Result<PlateMeshPayload, ConverterError> {
         let cached = self.get_or_load_cached(file_path)?;
         let target_spec = self.repo.get_printer_spec(&options.target_printer_id)?;
@@ -360,6 +361,7 @@ where
             &target_spec,
             &filament_colors,
             options.recenter_if_different_bed,
+            full_quality,
         )
     }
 }

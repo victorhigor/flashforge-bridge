@@ -4,7 +4,10 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { Spinner } from "../atoms/Spinner";
+import { PreviewQualityBadge } from "../molecules/PreviewQualityBadge";
 import type { CameraPreset, PlateMeshPayload } from "../../types/converter";
+
+const PREVIEW_SIMPLIFY_THRESHOLD = 600_000;
 
 interface PlateViewport3DProps {
   meshPayload: PlateMeshPayload | null;
@@ -13,8 +16,11 @@ interface PlateViewport3DProps {
   loadingLabel: string;
   cameraPreset: CameraPreset;
   autoRotate: boolean;
-  simplifiedBadgeLabel?: string;
-  simplifiedBadgeTooltip?: string;
+  fullQualityPreview?: boolean;
+  onToggleFullQuality?: () => void;
+  qualityBadgeLabel?: string;
+  qualityBadgeActionLabel?: string;
+  qualityBadgeTooltip?: string;
   filamentColorOverrides?: Record<number, string>;
 }
 
@@ -166,8 +172,11 @@ export const PlateViewport3D: React.FC<PlateViewport3DProps> = ({
   loadingLabel,
   cameraPreset,
   autoRotate,
-  simplifiedBadgeLabel,
-  simplifiedBadgeTooltip,
+  fullQualityPreview = false,
+  onToggleFullQuality,
+  qualityBadgeLabel,
+  qualityBadgeActionLabel,
+  qualityBadgeTooltip,
   filamentColorOverrides,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -610,15 +619,26 @@ export const PlateViewport3D: React.FC<PlateViewport3DProps> = ({
         }}
       />
       <div ref={containerRef} className="h-full w-full" />
-      {meshPayload?.isSimplified && simplifiedBadgeLabel && !loading && (
-        <div
-          title={simplifiedBadgeTooltip}
-          className="pointer-events-auto absolute left-4 top-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-[#252a36] bg-[#111319]/85 px-3 py-1 text-[11px] font-medium text-[#94a3b8] backdrop-blur-sm"
-        >
-          <span className="h-1.5 w-1.5 rounded-full bg-[#38bdf8]" />
-          {simplifiedBadgeLabel}
-        </div>
-      )}
+      {meshPayload &&
+        (meshPayload.isSimplified ||
+          fullQualityPreview ||
+          meshPayload.originalTriangleCount > PREVIEW_SIMPLIFY_THRESHOLD) &&
+        qualityBadgeLabel &&
+        qualityBadgeActionLabel &&
+        onToggleFullQuality &&
+        !loading && (
+          <PreviewQualityBadge
+            isSimplified={meshPayload.isSimplified}
+            canToggle={
+              meshPayload.originalTriangleCount > PREVIEW_SIMPLIFY_THRESHOLD
+            }
+            disabled={loading}
+            label={qualityBadgeLabel}
+            actionLabel={qualityBadgeActionLabel}
+            tooltip={qualityBadgeTooltip}
+            onToggle={onToggleFullQuality}
+          />
+        )}
       {loading && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#0b0c10]/45 backdrop-blur-[1px]">
           <div className="flex items-center gap-2.5 rounded-xl border border-[#252a36] bg-[#111319]/95 px-4 py-2.5 text-xs text-[#f1f5f9]">

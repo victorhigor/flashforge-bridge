@@ -94,6 +94,8 @@ interface ConverterWorkspaceTemplateProps {
   onOpenInSlicer: (path: string) => void;
   onSelectCameraPreset: (preset: CameraPreset) => void;
   onToggleAutoRotate: () => void;
+  fullQualityPreview: boolean;
+  onToggleFullQuality: () => void;
 }
 
 export const ConverterWorkspaceTemplate: React.FC<
@@ -156,6 +158,8 @@ export const ConverterWorkspaceTemplate: React.FC<
   onOpenInSlicer,
   onSelectCameraPreset,
   onToggleAutoRotate,
+  fullQualityPreview,
+  onToggleFullQuality,
 }) => {
   const { t } = useI18n();
   const activePlate = selectedItem?.inspect.plates.find(
@@ -356,14 +360,30 @@ export const ConverterWorkspaceTemplate: React.FC<
                   loadingLabel={t("viewport.loadingMesh")}
                   cameraPreset={cameraPreset}
                   autoRotate={autoRotate}
-                  simplifiedBadgeLabel={t("viewport.optimizedPreview")}
+                  fullQualityPreview={fullQualityPreview}
+                  onToggleFullQuality={onToggleFullQuality}
                   filamentColorOverrides={filamentColorOverrides}
-                  simplifiedBadgeTooltip={
+                  qualityBadgeLabel={
+                    meshPayload?.isSimplified
+                      ? t("viewport.optimizedPreview")
+                      : t("viewport.fullQualityPreview")
+                  }
+                  qualityBadgeActionLabel={
+                    meshPayload?.isSimplified
+                      ? t("viewport.switchToFullQuality")
+                      : t("viewport.switchToOptimized")
+                  }
+                  qualityBadgeTooltip={
                     meshPayload
-                      ? t("viewport.optimizedPreviewTooltip", {
-                          original:
-                            meshPayload.originalTriangleCount.toLocaleString(),
-                        })
+                      ? t(
+                          meshPayload.isSimplified
+                            ? "viewport.optimizedPreviewTooltip"
+                            : "viewport.fullQualityPreviewTooltip",
+                          {
+                            original:
+                              meshPayload.originalTriangleCount.toLocaleString(),
+                          }
+                        )
                       : undefined
                   }
                 />

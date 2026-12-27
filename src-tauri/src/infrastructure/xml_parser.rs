@@ -15,6 +15,10 @@ use crate::domain::models::{
     BedBounds, MeshPartData, PlateDimensions, PlateInfo, PlateMeshPayload, PrinterProfileSpec,
 };
 use crate::domain::ports::{ParsedModelMetadata, PlateMeshExtractor, ThreeMfArchiveStore};
+use crate::infrastructure::mesh_simplifier::{
+    canonical_directed_tri, MeshSimplifier, NormalAwareGridSimplifier, SimplificationInput,
+    PREVIEW_SIMPLIFY_THRESHOLD, PREVIEW_TARGET_TRIANGLES,
+};
 use crate::infrastructure::metadata_cache::CachedThreeMfMetadata;
 use crate::infrastructure::paint_decoder::{
     decode_paint_color, dominant_paint_extruder, is_simple_unsplit_paint_color,
@@ -25,8 +29,6 @@ const FALLBACK_PALETTE: &[&str] = &[
     "#94a3b8", "#f8fafc", "#3b82f6", "#ec4899", "#f97316", "#eab308", "#22c55e", "#06b6d4",
 ];
 
-const PREVIEW_SIMPLIFY_THRESHOLD: usize = 250_000;
-const PREVIEW_TARGET_TRIANGLES: usize = 180_000;
 const STREAM_BUF_BYTES: usize = 128 * 1024;
 const MAX_CACHED_MODEL_XML_BYTES: usize = 8 * 1024 * 1024;
 
@@ -1960,7 +1962,7 @@ impl QuickXmlPlateExtractor {
         FALLBACK_PALETTE[extruder_idx.saturating_sub(1) % FALLBACK_PALETTE.len()].to_string()
     }
 
-    /// Extrae la malla 3D leyendo UNICAMENTE los archivos `3D/Objects/*.model` usados por `plate_id` y simplificando en placas >250k tri.
+    /// Extrae la malla 3D leyendo UNICAMENTE los archivos `3D/Objects/*.model` usados por `plate_id` y simplificando en placas >600k tri (salvo `full_quality = true`).
     pub(crate) fn extract_plate_mesh_from_cache(
         file_path: &Path,
         cached: &CachedThreeMfMetadata,
@@ -1969,6 +1971,7 @@ impl QuickXmlPlateExtractor {
         target_spec: &PrinterProfileSpec,
         filament_colors: &[String],
         recenter_if_different_bed: bool,
+        full_quality: bool,
     ) -> Result<PlateMeshPayload, ConverterError> {
         let parsed_model = &cached.parsed_model_meta;
         let model_settings = cached.model_settings.as_ref();
@@ -2144,6 +2147,7 @@ impl QuickXmlPlateExtractor {
             filament_colors,
             &layer_color_changes,
             recenter_if_different_bed,
+            full_quality,
         ))
     }
 
@@ -2158,6 +2162,7 @@ impl QuickXmlPlateExtractor {
         filament_colors: &[String],
         layer_color_changes: &[LayerColorBand],
         recenter_if_different_bed: bool,
+        full_quality: bool,
     ) -> PlateMeshPayload {
         enum TriSource<'a> {
             Compact {
@@ -2357,7 +2362,7 @@ impl QuickXmlPlateExtractor {
         };
 
         let original_triangle_count: usize = source_parts.iter().map(|p| p.tris.len()).sum();
-        let is_simplified = original_triangle_count > PREVIEW_SIMPLIFY_THRESHOLD;
+        let is_simplified = !full_quality && original_triangle_count > PREVIEW_SIMPLIFY_THRESHOLD;
 
         // Pre-resolver paleta de extrusores 1..=16 para evitar millones de allocaciones
         let ext_color_table: Vec<String> = (0..=16)
@@ -2383,93 +2388,32 @@ impl QuickXmlPlateExtractor {
                 .max(2_000.0) as usize;
 
             if is_simplified && part_tris > part_target {
-                // Simplificacion rapida por Spatial Grid Vertex Clustering (O(V + T), sin huecos)
-                let pmin = sp.part_min;
-                let pmax = sp.part_max;
-                let max_dim = (pmax[0] - pmin[0])
-                    .max(pmax[1] - pmin[1])
-                    .max(pmax[2] - pmin[2])
-                    .max(1.0);
-
-                // Estimar longitud promedio de arista sobre muestra uniforme
-                let step = (part_tris / 256).max(1);
-                let mut edge_sum = 0.0f64;
-                let mut edge_cnt = 0usize;
+                // Simplificacion por grilla espacial consciente de normales (O(V + T), sin fusionar caras opuestas)
                 let v_len = sp.world_verts.len();
-
-                let mut sample_edge = |indices: [u32; 3]| {
-                    let i0 = indices[0] as usize;
-                    let i1 = indices[1] as usize;
-                    if i0 < v_len && i1 < v_len {
-                        let a = sp.world_verts[i0];
-                        let b = sp.world_verts[i1];
-                        let d = ((a[0] - b[0]).powi(2)
-                            + (a[1] - b[1]).powi(2)
-                            + (a[2] - b[2]).powi(2))
-                        .sqrt();
-                        if d.is_finite() && d > 1e-7 {
-                            edge_sum += d;
-                            edge_cnt += 1;
-                        }
-                    }
-                };
-
-                match &sp.tris {
+                let tri_indices: Vec<[u32; 3]> = match &sp.tris {
                     TriSource::Compact { triangles, .. } => {
-                        for idx in (0..triangles.len()).step_by(step) {
-                            sample_edge(triangles[idx].indices);
-                        }
+                        triangles.iter().map(|t| t.indices).collect()
                     }
                     TriSource::Inline { triangles, .. } => {
-                        for idx in (0..triangles.len()).step_by(step) {
-                            sample_edge(triangles[idx].indices);
-                        }
+                        triangles.iter().map(|t| t.indices).collect()
                     }
-                }
-
-                let avg_edge = if edge_cnt > 0 {
-                    edge_sum / edge_cnt as f64
-                } else {
-                    max_dim / 200.0
                 };
-                let ratio = (part_tris as f64 / part_target as f64).max(1.0);
-                let cell_size = (avg_edge * ratio.sqrt() * 1.15).max(max_dim / 512.0);
-                let inv_cell = 1.0 / cell_size;
 
-                let mut cell_map: HashMap<(i32, i32, i32), u32> =
-                    HashMap::with_capacity(part_target);
-                let mut cluster_sum: Vec<[f64; 3]> = Vec::with_capacity(part_target);
-                let mut cluster_cnt: Vec<u32> = Vec::with_capacity(part_target);
-                let mut vert_to_cluster: Vec<u32> = Vec::with_capacity(v_len);
-
-                for &v in &sp.world_verts {
-                    let ix = ((v[0] - pmin[0]) * inv_cell).floor() as i32;
-                    let iy = ((v[1] - pmin[1]) * inv_cell).floor() as i32;
-                    let iz = ((v[2] - pmin[2]) * inv_cell).floor() as i32;
-                    let cid = if let Some(&id) = cell_map.get(&(ix, iy, iz)) {
-                        let s = &mut cluster_sum[id as usize];
-                        s[0] += v[0];
-                        s[1] += v[1];
-                        s[2] += v[2];
-                        cluster_cnt[id as usize] += 1;
-                        id
-                    } else {
-                        let id = cluster_sum.len() as u32;
-                        cell_map.insert((ix, iy, iz), id);
-                        cluster_sum.push(v);
-                        cluster_cnt.push(1);
-                        id
-                    };
-                    vert_to_cluster.push(cid);
-                }
-
-                let cluster_three: Vec<[f32; 3]> = cluster_sum
-                    .iter()
-                    .zip(cluster_cnt.iter())
-                    .map(|(sum, &cnt)| {
-                        let inv = 1.0 / cnt.max(1) as f64;
-                        to_three_coords([sum[0] * inv, sum[1] * inv, sum[2] * inv])
-                    })
+                let clusters = NormalAwareGridSimplifier.build_clusters(
+                    &SimplificationInput {
+                        world_verts: &sp.world_verts,
+                        part_min: sp.part_min,
+                        part_max: sp.part_max,
+                        flip_winding: sp.flip_winding,
+                        target_triangles: part_target,
+                    },
+                    &tri_indices,
+                );
+                let vert_to_cluster = clusters.vert_to_cluster;
+                let cluster_three: Vec<[f32; 3]> = clusters
+                    .cluster_positions_world
+                    .into_iter()
+                    .map(to_three_coords)
                     .collect();
 
                 struct ClusterBucket {
@@ -2534,9 +2478,14 @@ impl QuickXmlPlateExtractor {
                         if c0 == c1 || c1 == c2 || c0 == c2 {
                             return;
                         }
-                        let mut sorted = [c0, c1, c2];
-                        sorted.sort_unstable();
-                        if !seen_tris.insert((sorted[0], sorted[1], sorted[2])) {
+                        let ordered = if sp.flip_winding {
+                            [c0, c2, c1]
+                        } else {
+                            [c0, c1, c2]
+                        };
+                        if !seen_tris.insert(canonical_directed_tri(
+                            ordered[0], ordered[1], ordered[2],
+                        )) {
                             return;
                         }
 
@@ -2564,11 +2513,6 @@ impl QuickXmlPlateExtractor {
                             (get_ext_color(sp.default_extruder), sp.default_extruder)
                         };
 
-                        let ordered = if sp.flip_winding {
-                            [c0, c2, c1]
-                        } else {
-                            [c0, c1, c2]
-                        };
                         let bucket = buckets
                             .entry((col.clone(), ext))
                             .or_insert_with(|| ClusterBucket::new(col, ext));
@@ -2635,7 +2579,7 @@ impl QuickXmlPlateExtractor {
                 continue;
             }
 
-            // Ruta de resolucion completa (placas <= 250k triangulos)
+            // Ruta de resolucion completa (placas <= 600k triangulos o calidad completa solicitada)
             let has_per_tri_attr = match &sp.tris {
                 TriSource::Compact { triangles, .. } => triangles
                     .iter()
@@ -3022,6 +2966,7 @@ impl PlateMeshExtractor for QuickXmlPlateExtractor {
             filament_colors,
             &layer_color_changes,
             recenter_if_different_bed,
+            false,
         ))
     }
 }

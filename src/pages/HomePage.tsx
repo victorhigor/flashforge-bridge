@@ -146,6 +146,7 @@ export const HomePage: React.FC = () => {
 
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>("perspective");
   const [autoRotate, setAutoRotate] = useState(false);
+  const [fullQualityKey, setFullQualityKey] = useState<string | null>(null);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
   const [aboutOpen, setAboutOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
@@ -453,13 +454,19 @@ export const HomePage: React.FC = () => {
     };
   }, [loadFiles]);
 
-  // Cargar geometria 3D de la placa activa (con cache por impresora, placa y re-centrado)
+  const currentPlateKey = selectedItem
+    ? `${selectedItem.filePath}::${activePlateId}`
+    : null;
+  const fullQualityPreview =
+    currentPlateKey !== null && fullQualityKey === currentPlateKey;
+
+  // Cargar geometria 3D de la placa activa (con cache por impresora, placa, re-centrado y calidad)
   useEffect(() => {
     if (!selectedItem) {
       setMeshPayload(null);
       return;
     }
-    const cacheKey = `${selectedItem.filePath}::${activePlateId}::${options.targetPrinterId}::${options.recenterIfDifferentBed}`;
+    const cacheKey = `${selectedItem.filePath}::${activePlateId}::${options.targetPrinterId}::${options.recenterIfDifferentBed}::${fullQualityPreview ? "full" : "opt"}`;
     const cached = meshCacheRef.current.get(cacheKey);
     if (cached) {
       setMeshPayload(cached);
@@ -469,7 +476,12 @@ export const HomePage: React.FC = () => {
     let cancelled = false;
     setLoadingMesh(true);
     tauriClient
-      .getPlateMesh(selectedItem.filePath, activePlateId, options)
+      .getPlateMesh(
+        selectedItem.filePath,
+        activePlateId,
+        options,
+        fullQualityPreview
+      )
       .then((payload) => {
         if (cancelled) return;
         meshCacheRef.current.set(cacheKey, payload);
@@ -492,6 +504,7 @@ export const HomePage: React.FC = () => {
     activePlateId,
     options.targetPrinterId,
     options.recenterIfDifferentBed,
+    fullQualityPreview,
     t,
   ]);
 
@@ -1034,6 +1047,13 @@ export const HomePage: React.FC = () => {
       onOpenInSlicer={(p) => void tauriClient.openInSlicer(p)}
       onSelectCameraPreset={setCameraPreset}
       onToggleAutoRotate={() => setAutoRotate((v) => !v)}
+      fullQualityPreview={fullQualityPreview}
+      onToggleFullQuality={() => {
+        if (!currentPlateKey) return;
+        setFullQualityKey((prev) =>
+          prev === currentPlateKey ? null : currentPlateKey
+        );
+      }}
     />
   );
 };

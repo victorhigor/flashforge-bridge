@@ -227,8 +227,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     <aside className="flex h-full w-full flex-col gap-4 overflow-y-auto border-r border-[#252a36] bg-[#0e1015] p-5 lg:w-[370px] lg:shrink-0">
       <div>
         <div className="flex items-center justify-between gap-2">
-          <Badge tone="accent">{t("inspector.previewBadge")}</Badge>
-          <span className="text-[11px] text-[#64748b]">
+          <Badge tone="accent" className="shrink-0">
+            {t("inspector.previewBadge")}
+          </Badge>
+          <span className="min-w-0 truncate text-right text-[11px] text-[#64748b]">
             {t("inspector.sourceLabel", {
               printer: inspect.sourcePrinter,
               nozzle: inspect.sourceNozzle,
@@ -236,10 +238,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </span>
         </div>
 
-        <h1 className="mt-2.5 text-xl font-bold leading-snug text-[#f1f5f9]">
+        <h1 className="mt-2.5 break-words text-xl font-bold leading-snug text-[#f1f5f9]">
           {inspect.modelTitle}
         </h1>
-        <p className="mt-0.5 text-xs text-[#94a3b8]">
+        <p className="mt-0.5 break-words text-xs text-[#94a3b8]">
           {t("inspector.designerLabel", {
             designer: inspect.designer,
             fileName: inspect.fileName,
@@ -293,17 +295,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
       {result && status === "done" && (
         <div className="rounded-xl border border-[#34d399]/35 bg-[#34d399]/10 p-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#34d399]">
+          <div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-[#34d399]">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
-            {result.outputPaths.length > 1
-              ? t("inspector.conversionDoneSplitTitle", {
-                  count: result.outputPaths.length,
-                })
-              : t("inspector.conversionDoneTitle", {
-                  fileName: result.outputFileName,
-                })}
+            <span className="min-w-0 break-words">
+              {result.outputPaths.length > 1
+                ? t("inspector.conversionDoneSplitTitle", {
+                    count: result.outputPaths.length,
+                  })
+                : t("inspector.conversionDoneTitle", {
+                    fileName: result.outputFileName,
+                  })}
+            </span>
           </div>
-          <p className="mt-1 text-[11px] text-[#c7efe0]">
+          <p className="mt-1 break-words text-[11px] text-[#c7efe0]">
             {t("inspector.conversionDoneSummary", {
               profile: result.appliedProcessProfile,
               filaments: result.filamentCountFinal,
@@ -318,7 +322,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 return (
                   <span
                     key={p}
-                    className="rounded bg-[#0b0c10]/60 px-1.5 py-0.5 text-[10px] text-[#a7f3d0]"
+                    className="max-w-full break-all rounded bg-[#0b0c10]/60 px-1.5 py-0.5 text-[10px] text-[#a7f3d0]"
                   >
                     {name}
                   </span>
@@ -532,11 +536,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
         {hasSuggestedReduction && (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[#252a36] bg-[#111319] px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-[11px] font-semibold text-[#f1f5f9]">
+            <div className="min-w-0 flex-1">
+              <div className="break-words text-[11px] font-semibold text-[#f1f5f9]">
                 {t("inspector.fitToFourLabel")}
               </div>
-              <div className="text-[10px] text-[#94a3b8]">
+              <div className="break-words text-[10px] text-[#94a3b8]">
                 {t("inspector.fitToFourHint")}
               </div>
             </div>

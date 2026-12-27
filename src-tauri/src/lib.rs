@@ -691,7 +691,7 @@ mod tests {
 
         let mesh = container
             .inspect_service
-            .extract_plate_mesh(&src, 2, &ConversionOptions::default())
+            .extract_plate_mesh(&src, 2, &ConversionOptions::default(), false)
             .unwrap();
 
         assert_eq!(mesh.plate_id, 2);
@@ -1099,7 +1099,7 @@ mod tests {
 
         let mesh = container
             .inspect_service
-            .extract_plate_mesh(&src, 1, &ConversionOptions::default())
+            .extract_plate_mesh(&src, 1, &ConversionOptions::default(), false)
             .unwrap();
 
         let colors: Vec<&str> = mesh.parts.iter().map(|p| p.color_hex.as_str()).collect();
@@ -1182,7 +1182,7 @@ mod tests {
 
         let mesh = container
             .inspect_service
-            .extract_plate_mesh(&src, 1, &ConversionOptions::default())
+            .extract_plate_mesh(&src, 1, &ConversionOptions::default(), false)
             .unwrap();
 
         assert_eq!(mesh.parts.len(), 2);
@@ -1650,7 +1650,7 @@ mod tests {
         std::fs::create_dir_all(&tmp_dir).unwrap();
         let src = tmp_dir.join("DenseSculpt.3mf");
 
-        let n = 360usize; // 360 * 360 * 2 = 259,200 triangles (> 250,000 threshold)
+        let n = 550usize; // 550 * 550 * 2 = 605,000 triangles (> 600,000 threshold)
         let mut obj_xml = String::with_capacity(28 * 1024 * 1024);
         obj_xml.push_str(
             r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
@@ -1737,10 +1737,10 @@ mod tests {
 
         let mesh = container
             .inspect_service
-            .extract_plate_mesh(&src, 1, &ConversionOptions::default())
+            .extract_plate_mesh(&src, 1, &ConversionOptions::default(), false)
             .unwrap();
         assert!(mesh.is_simplified);
-        assert_eq!(mesh.original_triangle_count, 259_200);
+        assert_eq!(mesh.original_triangle_count, 605_000);
         assert!(
             mesh.rendered_triangle_count > 10_000
                 && mesh.rendered_triangle_count < mesh.original_triangle_count,
@@ -1749,6 +1749,15 @@ mod tests {
         );
         assert!(mesh.parts.iter().any(|p| p.color_hex == "#111111"));
         assert!(mesh.parts.iter().any(|p| p.color_hex == "#FF5500"));
+
+        // Verificar que full_quality=true omite la simplificacion y entrega 100% de triangulos
+        let full_mesh = container
+            .inspect_service
+            .extract_plate_mesh(&src, 1, &ConversionOptions::default(), true)
+            .unwrap();
+        assert!(!full_mesh.is_simplified);
+        assert_eq!(full_mesh.original_triangle_count, 605_000);
+        assert_eq!(full_mesh.rendered_triangle_count, 605_000);
 
         let converted = container
             .convert_service

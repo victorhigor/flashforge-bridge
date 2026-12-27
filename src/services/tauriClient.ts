@@ -97,12 +97,14 @@ export const tauriClient = {
   async getPlateMesh(
     filePath: string,
     plateId: number,
-    options: ConversionOptions
+    options: ConversionOptions,
+    fullQuality = false
   ): Promise<PlateMeshPayload> {
     const raw = await invoke<ArrayBuffer>("get_plate_mesh", {
       filePath,
       plateId,
       options,
+      fullQuality,
     });
     return decodeBinaryPlateMesh(raw);
   },

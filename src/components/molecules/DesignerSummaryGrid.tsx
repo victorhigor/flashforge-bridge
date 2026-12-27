@@ -115,10 +115,12 @@ export const DesignerSummaryGrid: React.FC<DesignerSummaryGridProps> = ({
   return (
     <div className="grid grid-cols-2 gap-2">
       <div className={cardClass(isLayerModified)}>
-        <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-[#64748b]">
-          <span>{t("designerSummary.layerHeight")}</span>
+        <div className="mb-1 flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-[#64748b]">
+          <span className="min-w-0 truncate">
+            {t("designerSummary.layerHeight")}
+          </span>
           {isLayerModified && (
-            <span className="h-1.5 w-1.5 rounded-full bg-[#38bdf8]" />
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38bdf8]" />
           )}
         </div>
         <SelectControl
@@ -139,10 +141,12 @@ export const DesignerSummaryGrid: React.FC<DesignerSummaryGridProps> = ({
       </div>
 
       <div className={cardClass(isWallsModified)}>
-        <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-[#64748b]">
-          <span>{t("designerSummary.walls")}</span>
+        <div className="mb-1 flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-[#64748b]">
+          <span className="min-w-0 truncate">
+            {t("designerSummary.walls")}
+          </span>
           {isWallsModified && (
-            <span className="h-1.5 w-1.5 rounded-full bg-[#38bdf8]" />
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38bdf8]" />
           )}
         </div>
         <SelectControl
@@ -161,10 +165,12 @@ export const DesignerSummaryGrid: React.FC<DesignerSummaryGridProps> = ({
       </div>
 
       <div className={`col-span-2 ${cardClass(isInfillModified)}`}>
-        <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-[#64748b]">
-          <span>{t("designerSummary.infill")}</span>
+        <div className="mb-1 flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-[#64748b]">
+          <span className="min-w-0 truncate">
+            {t("designerSummary.infill")}
+          </span>
           {isInfillModified && (
-            <span className="h-1.5 w-1.5 rounded-full bg-[#38bdf8]" />
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38bdf8]" />
           )}
         </div>
         <div className="grid grid-cols-2 gap-1.5">
@@ -196,8 +202,10 @@ export const DesignerSummaryGrid: React.FC<DesignerSummaryGridProps> = ({
       </div>
 
       <div className={cardClass(isSupportModified)}>
-        <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-[#64748b]">
-          <span>{t("designerSummary.supports")}</span>
+        <div className="mb-1 flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-[#64748b]">
+          <span className="min-w-0 truncate">
+            {t("designerSummary.supports")}
+          </span>
           <ToggleSwitch
             ariaLabel={t("designerSummary.supports")}
             checked={effectiveSupportEnabled}
@@ -229,10 +237,12 @@ export const DesignerSummaryGrid: React.FC<DesignerSummaryGridProps> = ({
       </div>
 
       <div className={cardClass(isBrimModified)}>
-        <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-[#64748b]">
-          <span>{t("designerSummary.brim")}</span>
+        <div className="mb-1 flex items-center justify-between gap-1.5 text-[10px] uppercase tracking-wider text-[#64748b]">
+          <span className="min-w-0 truncate">
+            {t("designerSummary.brim")}
+          </span>
           {isBrimModified && (
-            <span className="h-1.5 w-1.5 rounded-full bg-[#38bdf8]" />
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38bdf8]" />
           )}
         </div>
         <SelectControl
