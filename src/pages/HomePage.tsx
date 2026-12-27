@@ -150,7 +150,7 @@ export const HomePage: React.FC = () => {
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
   const [aboutOpen, setAboutOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
-  const [appVersion, setAppVersion] = useState("0.4.0");
+  const [appVersion, setAppVersion] = useState("0.5.0");
 
   const meshCacheRef = useRef<Map<string, PlateMeshPayload>>(new Map());
   const optionsRef = useRef(options);
